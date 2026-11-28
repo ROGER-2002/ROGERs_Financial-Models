@@ -391,16 +391,22 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
 
     nav = pd.concat(nav_tables, ignore_index=True)
     benchmark = pd.concat(benchmark_tables, ignore_index=True)
-    # Prefer daily Direct matrix values over monthly source values where dates overlap.
-    nav["__source_priority"] = nav["source_file"].astype(str).str.contains(
+    # Prefer daily Direct matrix rows where they overlap monthly workbook observations.
+    keys = ["scheme_id", "plan_type", "nav_date"]
+    nav["__daily_matrix"] = nav["source_file"].astype(str).str.contains(
         "PEERS_DIRECT_NAV_MERGED", case=False, regex=False
-    ).map({True: 0, False: 1})
-    nav = nav.sort_values(
-        ["__source_priority", "source_file", "source_sheet", "source_row"], kind="stable"
     )
-    nav = nav.drop_duplicates(
-        ["scheme_id", "plan_type", "nav_date"], keep="first"
-    ).drop(columns="__source_priority")
+    nav["__has_daily_matrix"] = nav.groupby(keys)["__daily_matrix"].transform("any")
+    nav = nav.loc[~nav["__has_daily_matrix"] | nav["__daily_matrix"]].copy()
+    nav = nav.drop(columns=["__daily_matrix", "__has_daily_matrix"])
+    duplicate_keys = nav.duplicated(keys, keep=False) & nav["scheme_id"].notna() & nav["nav_date"].notna()
+    for index in nav.index[duplicate_keys]:
+        current = nav.at[index, "quality_issue_codes"]
+        codes = current.split(";") if current else []
+        if "duplicate_scheme_date" not in codes:
+            codes.append("duplicate_scheme_date")
+        nav.at[index, "quality_issue_codes"] = ";".join(codes)
+        nav.at[index, "is_valid"] = False
     nav["nav_date"] = pd.to_datetime(nav["nav_date"])
     benchmark["date"] = pd.to_datetime(benchmark["date"])
 
