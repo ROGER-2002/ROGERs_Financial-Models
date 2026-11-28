@@ -249,7 +249,7 @@ def short_fund_name(name: str, max_length: int = 38) -> str:
     return label if len(label) <= max_length else label[: max_length - 1].rstrip() + "…"
 
 
-def peer_bar(metric: str, title: str, *, percent: bool = False) -> go.Figure:
+def peer_bar(metric: str, title: str, *, percent: bool = False, ascending: bool = True) -> go.Figure:
     chart_data = metrics.copy()
     chart_data["chart_label"] = chart_data["scheme_name"].map(short_fund_name)
     duplicate_labels = chart_data["chart_label"].duplicated(keep=False)
@@ -259,7 +259,7 @@ def peer_bar(metric: str, title: str, *, percent: bool = False) -> go.Figure:
     chart_data["Fund"] = np.where(
         chart_data.scheme_id.eq(selected_id), "Selected fund", "Peer funds"
     )
-    chart_data = chart_data.dropna(subset=[metric]).sort_values(metric, ascending=True)
+    chart_data = chart_data.dropna(subset=[metric]).sort_values(metric, ascending=ascending)
     fig = px.bar(
         chart_data,
         x=metric,
@@ -288,38 +288,58 @@ def peer_bar(metric: str, title: str, *, percent: bool = False) -> go.Figure:
     return fig
 
 
-st.markdown("### Peer comparison")
-fig = peer_bar("period_return", f"Return over {period_years} year(s)", percent=True)
-st.plotly_chart(
-    fig,
-    width="stretch",
-    alt="Selected fund return compared with funds in its category and plan group.",
-)
-risk_scatter = px.scatter(
-    metrics,
-    x="annualized_volatility",
-    y="period_return",
-    color=metrics.scheme_id.eq(selected_id).map({True: "Selected fund", False: "Peer"}),
-    size="observations",
-    hover_name="scheme_name",
-    hover_data=["sharpe_ratio", "sortino_ratio", "max_drawdown"],
-    color_discrete_map={"Selected fund": "#087f70", "Peer": "#aab7c4"},
-    title="Return versus annualized volatility",
-)
-risk_scatter.update_layout(
-    height=430, xaxis_tickformat=".0%", yaxis_tickformat=".0%", legend_title_text=""
-)
-st.plotly_chart(
-    risk_scatter, width="stretch", alt="Risk and return scatter plot for peer funds."
-)
+formula_text = {
+    "information_ratio": "IR = (fund CAGR − benchmark CAGR) ÷ annualized tracking error.",
+    "sharpe_ratio": f"Sharpe = (fund CAGR − {annual_rf_pct:.2f}% risk-free rate) ÷ annualized volatility.",
+    "sortino_ratio": "Sortino = fund CAGR ÷ annualized downside deviation; target return = 0%.",
+    "tracking_error": f"Tracking error = sample SD of {frequency.lower()} active returns × √{FREQUENCIES[frequency][1]}.",
+    "period_return": "Return since baseline = ending NAV ÷ baseline NAV − 1.",
+    "annualized_volatility": f"Volatility = sample SD of {frequency.lower()} fund returns × √{FREQUENCIES[frequency][1]}.",
+    "max_drawdown": "Drawdown = NAV ÷ running peak since baseline − 1; maximum is the lowest drawdown.",
+    "drawdown_vs_benchmark": "Fund maximum drawdown − benchmark maximum drawdown over aligned observations.",
+    "return_rank": "Rank schemes by return since baseline within the same category and plan; 1 is best.",
+    "sharpe_rank": "Rank schemes by Sharpe ratio within the same category and plan; 1 is best.",
+}
+st.subheader("Peer metric comparisons")
+metric_order = st.selectbox("Peer chart order", ["Best first", "Lowest value first"], index=0)
+metric_pairs = [
+    (("information_ratio", "Information ratio", False), ("sharpe_ratio", "Sharpe ratio", False)),
+    (("sortino_ratio", "Sortino ratio", False), ("tracking_error", "Tracking error", True)),
+    (("period_return", f"Return since {pd.Timestamp(start_date):%d %b %Y}", True),
+     ("annualized_volatility", "Annualized volatility", True)),
+    (("max_drawdown", "Maximum drawdown", True),
+     ("drawdown_vs_benchmark", "Drawdown vs benchmark", True)),
+    (("return_rank", "Return rank (1 is best)", False),
+     ("sharpe_rank", "Sharpe rank (1 is best)", False)),
+]
+for pair in metric_pairs:
+    columns = st.columns(2, gap="large")
+    for column, (key, title, is_percent) in zip(columns, pair, strict=False):
+        with column:
+            with st.container(border=True):
+                lower_is_better = key in {"tracking_error", "annualized_volatility", "return_rank", "sharpe_rank"}
+                ascending = (metric_order == "Best first") == lower_is_better
+                chart = peer_bar(key, title, percent=is_percent, ascending=ascending)
+                st.plotly_chart(chart, width="stretch", alt=f"{title} comparison for the selected fund and peers.")
+                st.caption(f"Formula · {formula_text.get(key, title)}")
 
-window_start = pd.Timestamp(as_of) - pd.DateOffset(years=period_years)
-focus_nav = subset.loc[
-    subset.scheme_id.eq(selected_id)
-    & subset.nav_date.le(pd.Timestamp(as_of))
-    & subset.nav_date.ge(window_start)
-].sort_values("nav_date")
-
+with st.container(border=True):
+    st.subheader("Risk and return map")
+    risk_scatter = px.scatter(
+        metrics.dropna(subset=["annualized_volatility", "annualized_return"]),
+        x="annualized_volatility",
+        y="annualized_return",
+        color=metrics.loc[metrics.annualized_volatility.notna() & metrics.annualized_return.notna(), "scheme_id"]
+            .eq(selected_id).map({True: "Selected fund", False: "Peer funds"}),
+        size="observations",
+        hover_name=metrics.loc[metrics.annualized_volatility.notna() & metrics.annualized_return.notna(), "scheme_name"],
+        hover_data=["sharpe_ratio", "sortino_ratio", "max_drawdown"],
+        color_discrete_map={"Selected fund": "#087f70", "Peer funds": "#aab7c4"},
+        title="Annualized return versus annualized volatility",
+    )
+    risk_scatter.update_layout(height=480, xaxis_tickformat=".0%", yaxis_tickformat=".0%", legend_title_text="")
+    st.plotly_chart(risk_scatter, width="stretch", alt="Peer funds compared by annualized return and annualized volatility.")
+    st.caption(f"Annualized return = (ending NAV ÷ baseline NAV)^(365.25 ÷ elapsed days) − 1. Volatility = sample SD of {frequency.lower()} returns × √{FREQUENCIES[frequency][1]}.")
 st.subheader("Fund performance path")
 st.caption("NAV is rebased to 100 from the first observation in the selected window. Drawdown is measured from the running NAV peak.")
 if len(focus_nav) >= 2:
