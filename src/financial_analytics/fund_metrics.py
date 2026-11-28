@@ -1,4 +1,4 @@
-"""Monthly mutual-fund performance, risk and peer-rank calculations."""
+"""Frequency-aware fund performance, risk and peer-rank calculations."""
 
 from __future__ import annotations
 
@@ -6,103 +6,121 @@ import numpy as np
 import pandas as pd
 
 UNAVAILABLE_INPUT_METRICS = ("forward_ratio", "expense_ratio", "portfolio_turnover_rate")
+FREQUENCIES = {
+    "Weekly": ("W-FRI", 52, 10),
+    "Monthly": ("ME", 12, 45),
+    "Quarterly": ("QE", 4, 110),
+    "Yearly": ("YE", 1, 380),
+}
 
 
-def _monthly_series(frame: pd.DataFrame, date_col: str, value_col: str) -> pd.Series:
+def _resampled_series(frame: pd.DataFrame, date_col: str, value_col: str, rule: str) -> pd.Series:
     values = frame[[date_col, value_col]].copy()
     values[date_col] = pd.to_datetime(values[date_col], errors="coerce")
     values[value_col] = pd.to_numeric(values[value_col], errors="coerce")
     values = values.dropna().sort_values(date_col)
     values = values.drop_duplicates(date_col, keep="last").set_index(date_col)[value_col]
-    return values.resample("ME").last().dropna()
+    return values.resample(rule).last().dropna()
 
 
 def _drawdown(values: pd.Series) -> pd.Series:
     if values.empty:
         return values
-    wealth = values / values.iloc[0]
-    return wealth / wealth.cummax() - 1.0
+    return values / values.cummax() - 1.0
+
+
+def _cagr(values: pd.Series) -> float:
+    if len(values) < 2 or values.iloc[0] <= 0 or values.iloc[-1] <= 0:
+        return float("nan")
+    elapsed_days = (pd.Timestamp(values.index[-1]) - pd.Timestamp(values.index[0])).days
+    if elapsed_days <= 0:
+        return float("nan")
+    return float((values.iloc[-1] / values.iloc[0]) ** (365.25 / elapsed_days) - 1.0)
+
+
+def _period_path(series: pd.Series, start: pd.Timestamp, end: pd.Timestamp, tolerance_days: int) -> pd.Series:
+    available = series.loc[series.index <= end]
+    baseline = available.loc[available.index <= start]
+    if baseline.empty:
+        return pd.Series(dtype=float)
+    baseline_date = pd.Timestamp(baseline.index[-1])
+    if (start - baseline_date).days > tolerance_days:
+        return pd.Series(dtype=float)
+    later = available.loc[available.index > baseline_date]
+    return pd.concat([baseline.iloc[[-1]], later]).astype(float)
+
+
+def _blank_metrics() -> dict[str, float]:
+    return {
+        key: float("nan")
+        for key in (
+            "period_return", "annualized_return", "annualized_volatility", "sharpe_ratio",
+            "sortino_ratio", "tracking_error", "information_ratio", "alpha", "beta",
+            "max_drawdown", "benchmark_return", "drawdown_vs_benchmark",
+        )
+    }
 
 
 def _risk_metrics(
     nav: pd.Series,
     benchmark: pd.Series | None,
     annual_risk_free_rate: float,
+    periods_per_year: int,
 ) -> dict[str, float]:
-    result = {
-        key: float("nan")
-        for key in (
-            "period_return",
-            "annualized_return",
-            "annualized_volatility",
-            "sharpe_ratio",
-            "sortino_ratio",
-            "tracking_error",
-            "information_ratio",
-            "alpha",
-            "beta",
-            "max_drawdown",
-            "benchmark_return",
-            "drawdown_vs_benchmark",
-        )
-    }
+    result = _blank_metrics()
     if len(nav) < 2 or nav.iloc[0] <= 0:
         return result
-    rets = nav.pct_change().dropna()
-    if rets.empty:
+    returns = nav.pct_change().dropna()
+    if returns.empty:
         return result
-    n = len(rets)
-    years = n / 12
-    cumulative = float(nav.iloc[-1] / nav.iloc[0] - 1)
-    annual = float((nav.iloc[-1] / nav.iloc[0]) ** (1 / years) - 1) if years else np.nan
-    vol = float(rets.std(ddof=1) * np.sqrt(12)) if n > 1 else np.nan
-    rf_month = (1 + annual_risk_free_rate) ** (1 / 12) - 1
-    excess = rets - rf_month
-    downside = np.minimum(excess.to_numpy(), 0.0)
-    downside_dev = float(np.sqrt(np.mean(downside**2) * 12))
-    dd = _drawdown(nav)
-    result.update(
-        {
-            "period_return": cumulative,
-            "annualized_return": annual,
-            "annualized_volatility": vol,
-            "sharpe_ratio": (annual - annual_risk_free_rate) / vol if vol and vol > 0 else np.nan,
-            "sortino_ratio": (annual - annual_risk_free_rate) / downside_dev
-            if downside_dev > 0
-            else np.nan,
-            "max_drawdown": float(dd.min()),
-        }
+    annual_return = _cagr(nav)
+    volatility = float(returns.std(ddof=1) * np.sqrt(periods_per_year)) if len(returns) > 1 else np.nan
+    downside = np.minimum(returns.to_numpy(dtype=float), 0.0)
+    downside_deviation = float(np.sqrt(np.mean(downside**2) * periods_per_year))
+    drawdowns = _drawdown(nav)
+    result.update({
+        "period_return": float(nav.iloc[-1] / nav.iloc[0] - 1.0),
+        "annualized_return": annual_return,
+        "annualized_volatility": volatility,
+        "sharpe_ratio": (annual_return - annual_risk_free_rate) / volatility
+        if pd.notna(volatility) and volatility > 0 else np.nan,
+        "sortino_ratio": annual_return / downside_deviation
+        if downside_deviation > 0 else np.nan,
+        "max_drawdown": float(drawdowns.min()),
+    })
+    if benchmark is None:
+        return result
+    aligned = pd.concat([nav.rename("fund"), benchmark.rename("benchmark")], axis=1).dropna()
+    if len(aligned) < 2:
+        return result
+    fund_aligned = aligned["fund"]
+    benchmark_aligned = aligned["benchmark"]
+    fund_returns = fund_aligned.pct_change().dropna()
+    benchmark_returns = benchmark_aligned.pct_change().dropna()
+    aligned_returns = pd.concat([fund_returns, benchmark_returns], axis=1).dropna()
+    result["benchmark_return"] = float(benchmark_aligned.iloc[-1] / benchmark_aligned.iloc[0] - 1.0)
+    result["drawdown_vs_benchmark"] = float(
+        _drawdown(fund_aligned).min() - _drawdown(benchmark_aligned).min()
     )
-    if benchmark is not None:
-        joined = pd.concat(
-            [rets.rename("fund"), benchmark.pct_change().rename("benchmark")], axis=1
-        ).dropna()
-        if not joined.empty:
-            bm = benchmark.reindex(nav.index).dropna()
-            if len(bm) > 1:
-                result["benchmark_return"] = float(bm.iloc[-1] / bm.iloc[0] - 1)
-                result["drawdown_vs_benchmark"] = float(
-                    result["max_drawdown"] - _drawdown(bm).min()
-                )
-            active = joined["fund"] - joined["benchmark"]
-            te = float(active.std(ddof=1) * np.sqrt(12)) if len(active) > 1 else np.nan
-            result["tracking_error"] = te
-            result["information_ratio"] = (
-                float(active.mean() * 12 / te) if te and te > 0 else np.nan
-            )
-            if len(joined) > 1 and joined["benchmark"].var(ddof=1) > 0:
-                beta = float(
-                    joined["fund"].cov(joined["benchmark"]) / joined["benchmark"].var(ddof=1)
-                )
-                result["beta"] = beta
-                result["alpha"] = float(
-                    (
-                        joined["fund"].mean()
-                        - rf_month
-                        - beta * (joined["benchmark"].mean() - rf_month)
-                    )
-                    * 12
-                )
+    if len(aligned_returns) < 2:
+        return result
+    active = aligned_returns["fund"] - aligned_returns["benchmark"]
+    tracking_error = float(active.std(ddof=1) * np.sqrt(periods_per_year))
+    result["tracking_error"] = tracking_error
+    fund_cagr = _cagr(fund_aligned)
+    benchmark_cagr = _cagr(benchmark_aligned)
+    if pd.notna(fund_cagr) and pd.notna(benchmark_cagr) and tracking_error > 0:
+        result["information_ratio"] = (fund_cagr - benchmark_cagr) / tracking_error
+    benchmark_variance = float(aligned_returns["benchmark"].var(ddof=1))
+    if benchmark_variance > 0:
+        beta = float(aligned_returns["fund"].cov(aligned_returns["benchmark"]) / benchmark_variance)
+        result["beta"] = beta
+        periodic_rf = (1.0 + annual_risk_free_rate) ** (1.0 / periods_per_year) - 1.0
+        periodic_alpha = (
+            (aligned_returns["fund"] - periodic_rf).mean()
+            - beta * (aligned_returns["benchmark"] - periodic_rf).mean()
+        )
+        result["alpha"] = float(periodic_alpha * periods_per_year)
     return result
 
 
@@ -113,56 +131,61 @@ def calculate_fund_peer_metrics(
     plan_type: str,
     *,
     as_of_date: str | pd.Timestamp,
-    years: int,
+    years: int | None = None,
+    start_date: str | pd.Timestamp | None = None,
+    frequency: str = "Weekly",
     benchmark_id: str | None = None,
-    annual_risk_free_rate: float = 0.0,
+    annual_risk_free_rate: float = 0.072,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return peer metric table and focus-fund drawdown series for a selected period."""
+    """Return peer metrics and NAV drawdown paths at a selected observation frequency."""
+    if frequency not in FREQUENCIES:
+        raise ValueError(f"Unsupported frequency: {frequency}")
+    rule, periods_per_year, cadence_limit = FREQUENCIES[frequency]
     as_of = pd.Timestamp(as_of_date).normalize()
-    start = as_of - pd.DateOffset(years=years)
+    start = (
+        pd.Timestamp(start_date).normalize()
+        if start_date is not None
+        else as_of - pd.DateOffset(years=years or 1)
+    )
+    if start >= as_of:
+        raise ValueError("The analysis start date must be before the as-of date.")
     group = data.loc[data.category.eq(category) & data.plan_type.eq(plan_type)].copy()
     group = group.loc[group.nav_date <= as_of]
-    bench = None
+    benchmark_series = None
     benchmark_label = None
     if benchmark_id:
-        b = benchmark_history.loc[
+        rows = benchmark_history.loc[
             benchmark_history.benchmark_id.eq(benchmark_id)
-            & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1"})
+            & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1", "yes"})
         ].copy()
-        if not b.empty:
-            bench = _monthly_series(b, "date", "close")
-            bench = bench.loc[
-                (bench.index <= as_of) & (bench.index >= start - pd.Timedelta(days=40))
-            ]
-            benchmark_label = str(b.iloc[0].get("series_type", ""))
+        if not rows.empty:
+            benchmark_series = _resampled_series(rows, "date", "close", rule)
+            benchmark_series = benchmark_series.loc[benchmark_series.index <= as_of]
+            benchmark_label = str(rows.iloc[0].get("series_type", ""))
     records = []
-    dd_paths = []
+    drawdown_paths = []
     for scheme_id, rows in group.groupby("scheme_id", sort=False):
-        nav = _monthly_series(rows, "nav_date", "nav")
-        nav = nav.loc[(nav.index <= as_of) & (nav.index >= start - pd.Timedelta(days=40))]
-        if len(nav) < 2:
-            continue
-        fund_start = nav.index[0]
-        has_period_coverage = fund_start <= start + pd.Timedelta(days=40) and len(nav) >= max(
-            2, int(np.ceil(years * 12 * 0.8))
-        )
-        metrics = (
-            _risk_metrics(nav, bench, annual_risk_free_rate)
-            if has_period_coverage
-            else _risk_metrics(nav.iloc[:1], bench, annual_risk_free_rate)
-        )
+        raw_dates = pd.to_datetime(rows.nav_date, errors="coerce").dropna().sort_values()
+        selected_dates = raw_dates.loc[(raw_dates >= start - pd.Timedelta(days=cadence_limit))
+                                       & (raw_dates <= as_of)]
+        observed_gap = selected_dates.diff().dt.days.median() if len(selected_dates) > 1 else np.nan
+        cadence_available = pd.notna(observed_gap) and observed_gap <= cadence_limit
+        nav = _resampled_series(rows, "nav_date", "nav", rule)
+        nav = nav.loc[nav.index <= as_of]
+        path = _period_path(nav, start, as_of, cadence_limit) if cadence_available else pd.Series(dtype=float)
+        metrics = _blank_metrics()
+        if len(path) >= 2:
+            aligned_benchmark = benchmark_series.reindex(path.index) if benchmark_series is not None else None
+            metrics = _risk_metrics(path, aligned_benchmark, annual_risk_free_rate, periods_per_year)
         meta = rows.sort_values("nav_date").iloc[-1]
-        inception = _monthly_series(
-            data.loc[
-                data.scheme_id.eq(scheme_id)
-                & data.plan_type.eq(plan_type)
-                & data.nav_date.le(as_of)
-            ],
-            "nav_date",
-            "nav",
+        full_history = _resampled_series(
+            data.loc[data.scheme_id.eq(scheme_id) & data.plan_type.eq(plan_type) & data.nav_date.le(as_of)],
+            "nav_date", "nav", rule,
         )
+        full_history = full_history.loc[full_history.index <= as_of]
         inception_return = (
-            float(inception.iloc[-1] / inception.iloc[0] - 1) if len(inception) > 1 else np.nan
+            float(full_history.iloc[-1] / full_history.iloc[0] - 1.0)
+            if len(full_history) > 1 else np.nan
         )
         record = {
             "scheme_id": scheme_id,
@@ -170,29 +193,29 @@ def calculate_fund_peer_metrics(
             "scheme_isin": meta.get("scheme_isin", ""),
             "category": category,
             "plan_type": plan_type,
-            "period_start": fund_start.date().isoformat() if has_period_coverage else "",
-            "period_end": nav.index[-1].date().isoformat(),
-            "observations": len(nav),
+            "period_start": path.index[0].date().isoformat() if len(path) >= 2 else "",
+            "period_end": path.index[-1].date().isoformat() if len(path) >= 2 else "",
+            "observations": max(len(path) - 1, 0),
+            "cadence_available": bool(cadence_available),
             "return_since_inception": inception_return,
             "benchmark_id": benchmark_id or "",
             "benchmark_type": benchmark_label or "",
             **metrics,
         }
         records.append(record)
-        dd_paths.append(
-            pd.DataFrame(
-                {"date": nav.index, "scheme_id": scheme_id, "drawdown": _drawdown(nav).values}
-            )
-        )
+        if len(path) >= 2:
+            drawdown_paths.append(pd.DataFrame({
+                "date": path.index, "scheme_id": scheme_id, "drawdown": _drawdown(path).to_numpy()
+            }))
     table = pd.DataFrame(records)
     if table.empty:
         return table, pd.DataFrame(columns=["date", "scheme_id", "drawdown"])
-    rank_ascending = {
+    rank_specs = {
         "return_rank": ("period_return", False),
         "sharpe_rank": ("sharpe_ratio", False),
         "ir_rank": ("information_ratio", False),
     }
-    for rank, (metric, ascending) in rank_ascending.items():
+    for rank, (metric, ascending) in rank_specs.items():
         table[rank] = table[metric].rank(method="min", ascending=ascending).astype("Int64")
     table["return_since_rank"] = table.return_since_inception.rank(
         method="min", ascending=False
@@ -201,6 +224,8 @@ def calculate_fund_peer_metrics(
     table["forward_ratio"] = np.nan
     table["expense_ratio"] = np.nan
     table["portfolio_turnover_rate"] = np.nan
-    return table.sort_values(["period_return", "scheme_name"], ascending=[False, True]).reset_index(
-        drop=True
-    ), pd.concat(dd_paths, ignore_index=True)
+    table = table.sort_values(["period_return", "scheme_name"], ascending=[False, True], na_position="last")
+    paths = pd.concat(drawdown_paths, ignore_index=True) if drawdown_paths else pd.DataFrame(
+        columns=["date", "scheme_id", "drawdown"]
+    )
+    return table.reset_index(drop=True), paths
