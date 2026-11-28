@@ -5,7 +5,7 @@ A practical project for mutual-fund and stock research, portfolio risk analysis,
 ## Current status
 
 - The Streamlit app compares a selected fund with its same-category, same-plan peers and shows fund metric cards, interactive charts, a peer heatmap, and CSV/standalone HTML exports.
-- The local INPUT folder contains user-supplied mutual-fund NAVs, portfolio holdings, stock-price history, and index series.
+- The application uses data from the INPUT folder locally; source data remain excluded from GitHub.
 - Prepared NAV history and local PRI/TRI benchmark series feed the fund peer analytics app. Original workbooks remain local, and Microsoft Fabric is not connected yet.
 - Keep all source, master, generated data, and runtime logs local. INPUT/, MASTER/, OUTPUT/, and logs/ are excluded from GitHub.
 
@@ -28,7 +28,7 @@ A practical project for mutual-fund and stock research, portfolio risk analysis,
 | Microsoft Fabric Lakehouse | Managed storage and scalable data engineering | Planned; not connected yet |
 | Excel | Inspect and maintain supplied workbook files | Optional desktop application |
 
-The fund dashboard calculates period and since-inception returns, peer ranks, Sharpe, Sortino, tracking error, information ratio, alpha, beta, drawdown, and benchmark-relative drawdown when an index is selected. The index must be selected manually because the supplied Master does not yet contain official fund-to-benchmark mappings. Expense ratio, portfolio turnover, and forward ratio are shown as unavailable until suitable source data and (for Forward Ratio) an agreed definition are supplied. Airflow and Power BI are not part of the current implementation. Fabric remains a planned integration.
+The fund dashboard provides Weekly, Monthly, Quarterly, and Yearly frequency controls for period and since-inception returns, peer ranks, Sharpe, Sortino, tracking error, information ratio, alpha, beta, drawdown, and benchmark-relative drawdown when an index is selected. The index must be selected manually because the supplied Master does not yet contain official fund-to-benchmark mappings. Expense ratio, portfolio turnover, and forward ratio are shown as unavailable until suitable source data and (for Forward Ratio) an agreed definition are supplied. Airflow and Power BI are not part of the current implementation. Fabric remains a planned integration.
 
 ## Step-by-step project workflow
 
@@ -67,7 +67,7 @@ For development checks:
 
 - app.py - Streamlit entry point.
 - src/financial_analytics/ - reusable calculations and data-quality code.
-- src/financial_analytics/fund_metrics.py - monthly fund return, peer-rank, and risk calculations.
+- src/financial_analytics/fund_metrics.py - frequency-aware fund return, peer-rank, and risk calculations.
 - tests/ - automated tests.
 - configs/ - safe example configuration; never store secrets here.
 - docs/ - architecture, data definitions, intake guide, and roadmap.
