@@ -1,4 +1,4 @@
-# Weekly mutual-fund metric methodology
+# Fund metric methodology
 
 This document records the formula standard for the weekly fund dashboard and its downloadable HTML report. It explains the selected-window calculations; where a specific weekly report uses an August-end baseline, the same endpoint-return formula applies.
 
@@ -26,14 +26,26 @@ Let N be fund NAV, V be the value or wealth index, r_t be weekly fund return, an
 | Drawdown | Weekly NAV / its running peak since the selected baseline - 1 |
 | Growth index | 100 × NAV / baseline NAV |
 
-The default annual risk-free rate in the dashboard is 7.20%; the user can change it in the analysis settings. The same rate is not subtracted from Sortino because its target return is explicitly 0%.
+The default annual risk-free rate in the dashboard is 7.20%; the user can change it in the analysis settings. The UI labels the selected observation frequency, start/end dates, and risk-free assumption. The same rate is not subtracted from Sortino because its target return is explicitly 0%.
+
+## Other observation frequencies
+
+The application can switch between Weekly, Monthly, Quarterly, and Yearly observations. The chosen frequency controls resampling, the period return series, every risk metric, every chart, and the exported HTML snapshot.
+
+- Weekly uses Friday-ending observations and an annualization factor of 52.
+- Monthly uses month-end observations and an annualization factor of 12.
+- Quarterly uses quarter-end observations and an annualization factor of 4.
+- Yearly uses year-end observations and an annualization factor of 1.
+- In the volatility, tracking-error, and downside-deviation formulas, replace 52 with the selected factor.
+- CAGR continues to use actual elapsed calendar days at every frequency.
+- If the source cadence is too sparse for the selected frequency, the report leaves the affected measures unavailable rather than treating monthly points as weekly data.
 
 ## Peer comparisons and ranks
 
 - Compare schemes within the same canonical category and plan type. Direct and Regular plans remain separate.
 - Rank eligible schemes within that peer group; rank 1 is best for return, Sharpe, and Information Ratio.
 - If a category average is presented, calculate it as an equal-weighted average of eligible schemes.
-- Historical weekly metrics, when shown, reuse these formulas at each expanding weekly endpoint.
+- Historical metrics, when shown, reuse these formulas at each expanding endpoint at the selected frequency.
 - Display the actual start/end dates, number of weekly observations, benchmark variant, and risk-free assumption with each result.
 
 ## Interpretation and data limits
