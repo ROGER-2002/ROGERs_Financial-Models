@@ -340,90 +340,112 @@ with st.container(border=True):
     risk_scatter.update_layout(height=480, xaxis_tickformat=".0%", yaxis_tickformat=".0%", legend_title_text="")
     st.plotly_chart(risk_scatter, width="stretch", alt="Peer funds compared by annualized return and annualized volatility.")
     st.caption(f"Annualized return = (ending NAV ÷ baseline NAV)^(365.25 ÷ elapsed days) − 1. Volatility = sample SD of {frequency.lower()} returns × √{FREQUENCIES[frequency][1]}.")
-st.subheader("Fund performance path")
-st.caption("NAV is rebased to 100 from the first observation in the selected window. Drawdown is measured from the running NAV peak.")
-if len(focus_nav) >= 2:
-    normalized = focus_nav.assign(value=focus_nav.nav / focus_nav.nav.iloc[0] * 100)
-    growth_fig = px.line(
-        normalized,
-        x="nav_date",
-        y="value",
-        title="Growth of 100 from first available NAV in window",
-        labels={"nav_date": "Date", "value": "Value of 100"},
-    )
-    growth_fig.update_traces(line_color="#087f70")
-    growth_fig.update_layout(height=430)
-    st.plotly_chart(
-        growth_fig,
-        width="stretch",
-        alt="Selected fund NAV rebased to 100 at the start of the period.",
-    )
+st.subheader("Scheme performance")
+st.caption("Follow the selected fund against its peers; use the highlighted peer slicer and log-scale toggle to inspect the range.")
+frequency_rule, periods_per_year, cadence_limit = FREQUENCIES[frequency]
+log_scale = st.toggle("Use logarithmic growth scale", value=True)
+growth_paths = peer_growth_paths(
+    data, category, plan, start_date=start_date, end_date=as_of, frequency=frequency
+)
+if not growth_paths.empty:
+    selected_path = growth_paths.loc[growth_paths.scheme_id.eq(selected_id)]
+    if not selected_path.empty:
+        growth_fig = go.Figure()
+        for scheme_id, path_rows in growth_paths.groupby("scheme_id", sort=False):
+            if scheme_id == selected_id or scheme_id == peer_id:
+                continue
+            growth_fig.add_trace(go.Scatter(
+                x=path_rows.date, y=path_rows.growth_index, mode="lines",
+                name="Peer funds", legendgroup="peers", showlegend=not any(
+                    trace.name == "Peer funds" for trace in growth_fig.data
+                ), line={"color": "rgba(149,169,183,0.30)", "width": 1},
+                hovertemplate="%{x|%d %b %Y}<br>Peer growth: %{y:.2f}<extra></extra>",
+            ))
+        average_path = growth_paths.groupby("date", as_index=False).growth_index.mean()
+        growth_fig.add_trace(go.Scatter(
+            x=average_path.date, y=average_path.growth_index, mode="lines",
+            name="Category average", line={"color": "#3987b7", "width": 2.5},
+            hovertemplate="%{x|%d %b %Y}<br>Category average: %{y:.2f}<extra></extra>",
+        ))
+        if peer_id:
+            peer_path = growth_paths.loc[growth_paths.scheme_id.eq(peer_id)]
+            if not peer_path.empty:
+                growth_fig.add_trace(go.Scatter(
+                    x=peer_path.date, y=peer_path.growth_index, mode="lines+markers",
+                    name="Highlighted peer", line={"color": "#d38a3d", "width": 2.5},
+                    hovertemplate="%{x|%d %b %Y}<br>Peer: %{y:.2f}<extra></extra>",
+                ))
+        growth_fig.add_trace(go.Scatter(
+            x=selected_path.date, y=selected_path.growth_index, mode="lines+markers",
+            name=str(focus.scheme_name), line={"color": "#087f70", "width": 3},
+            hovertemplate="%{x|%d %b %Y}<br>Selected fund: %{y:.2f}<extra></extra>",
+        ))
+        growth_fig.add_hline(y=100, line_dash="dash", line_color="#9aaab2", opacity=0.8)
+        growth_fig.update_layout(
+            height=540, hovermode="x unified",
+            yaxis={"title": "Growth index (baseline = 100)", "type": "log" if log_scale else "linear"},
+            xaxis_title="Date", legend_title_text="",
+            title=f"Growth of 100 · {frequency.lower()} observations",
+            margin={"l": 70, "r": 35, "t": 70, "b": 55},
+        )
+        st.plotly_chart(growth_fig, width="stretch", alt="Growth of 100 for the selected fund, category average, highlighted peer, and peer schemes.")
+        st.caption("Formula · Growth index = 100 × NAV ÷ NAV at the selected baseline. Category average is equal-weighted across schemes with data at each date.")
+    else:
+        st.warning(f"The selected fund has insufficient {frequency.lower()} observations for a growth path.")
 else:
-    st.info("Not enough observations for the NAV chart.")
+    st.warning(f"No peer growth paths are available at {frequency.lower()} frequency. Choose another frequency or refresh the prepared local data.")
 
 focus_dd = drawdowns.loc[drawdowns.scheme_id.eq(selected_id)]
 if not focus_dd.empty:
     dd_fig = px.area(
-        focus_dd,
-        x="date",
-        y="drawdown",
-        title="Selected fund drawdown",
+        focus_dd, x="date", y="drawdown", title="Selected fund drawdown",
         labels={"date": "Date", "drawdown": "Drawdown"},
     )
     dd_fig.update_traces(line_color="#c44e52", fillcolor="rgba(196,78,82,0.22)")
-    dd_fig.update_layout(height=430, yaxis_tickformat=".0%")
-    st.plotly_chart(
-        dd_fig, width="stretch", alt="Selected fund drawdown from its prior NAV peak."
-    )
-else:
-    st.info("Drawdown path unavailable.")
+    dd_fig.update_layout(height=390, yaxis_tickformat=".0%")
+    st.plotly_chart(dd_fig, width="stretch", alt="Selected fund drawdown from its running peak.")
+    st.caption("Formula · Drawdown = NAV ÷ running peak since the selected baseline − 1.")
 
 if benchmark_id:
     st.subheader("Benchmark-relative view")
     bm_rows = benchmark_history.loc[
         benchmark_history.benchmark_id.eq(benchmark_id)
-        & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1"})
-    ]
-    bm = bm_rows.loc[
-        pd.to_datetime(bm_rows.date).between(window_start, pd.Timestamp(as_of))
-    ].sort_values("date")
-    if len(bm) > 1 and len(focus_nav) > 1:
-        # Convert benchmark daily closes to monthly endpoints, then normalize both paths.
-        bm_month = bm.set_index(pd.to_datetime(bm.date)).close.resample("ME").last().dropna()
-        fund_month = focus_nav.set_index("nav_date").nav.resample("ME").last().dropna()
-        common = pd.concat(
-            [fund_month.rename("Fund"), bm_month.rename("Benchmark")], axis=1
-        ).dropna()
-        if len(common) > 1:
-            wealth = common / common.iloc[0] * 100
-            g = px.line(
-                wealth.reset_index(names="date"),
-                x="date",
-                y=["Fund", "Benchmark"],
-                title="Growth of 100 · selected fund versus benchmark",
-            )
-            st.plotly_chart(
-                g,
-                width="stretch",
-                alt="Normalized selected fund and benchmark performance over time.",
-            )
-            comp = pd.DataFrame(
-                {
-                    "Fund": wealth.Fund / wealth.Fund.cummax() - 1,
-                    "Benchmark": wealth.Benchmark / wealth.Benchmark.cummax() - 1,
-                }
-            ).reset_index(names="date")
-            dg = px.line(
-                comp,
-                x="date",
-                y=["Fund", "Benchmark"],
-                title="Drawdown versus benchmark",
-                labels={"value": "Drawdown"},
-            )
-            dg.update_layout(yaxis_tickformat=".0%")
-            st.plotly_chart(dg, width="stretch", alt="Fund and selected benchmark drawdown paths.")
-        else:
-            st.info("Fund and benchmark do not have enough overlapping monthly observations.")
+        & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1", "yes"})
+    ].copy()
+    bm_rows["date"] = pd.to_datetime(bm_rows["date"], errors="coerce")
+    bm_rows["close"] = pd.to_numeric(bm_rows["close"], errors="coerce")
+    bm_rows = bm_rows.dropna(subset=["date", "close"]).sort_values("date")
+    benchmark_series = bm_rows.set_index("date")["close"].resample(frequency_rule).last().dropna()
+    fund_series = subset.loc[subset.scheme_id.eq(selected_id)].set_index("nav_date")["nav"]
+    fund_series = pd.to_numeric(fund_series, errors="coerce").resample(frequency_rule).last().dropna()
+    common = pd.concat([fund_series.rename("Fund"), benchmark_series.rename("Benchmark")], axis=1).dropna()
+    common = common.loc[(common.index >= pd.Timestamp(start_date) - pd.Timedelta(days=cadence_limit))
+                        & (common.index <= pd.Timestamp(as_of))]
+    if len(common) > 1:
+        wealth = common / common.iloc[0] * 100
+        paths_fig = px.line(
+            wealth.reset_index(names="date"), x="date", y=["Fund", "Benchmark"],
+            title=f"Growth of 100 · {focus.scheme_name} versus {benchmark_id}",
+            color_discrete_map={"Fund": "#087f70", "Benchmark": "#d38a3d"},
+            labels={"value": "Growth index", "variable": "Series"},
+        )
+        paths_fig.update_layout(height=450, hovermode="x unified")
+        st.plotly_chart(paths_fig, width="stretch", alt="Selected fund and benchmark growth on the same selected frequency.")
+        common_dd = pd.DataFrame({
+            "Fund": common.Fund / common.Fund.cummax() - 1.0,
+            "Benchmark": common.Benchmark / common.Benchmark.cummax() - 1.0,
+        }).reset_index(names="date")
+        dd_compare = px.line(
+            common_dd, x="date", y=["Fund", "Benchmark"],
+            title="Drawdown versus benchmark",
+            color_discrete_map={"Fund": "#087f70", "Benchmark": "#d38a3d"},
+            labels={"value": "Drawdown", "variable": "Series"},
+        )
+        dd_compare.update_layout(height=430, yaxis_tickformat=".0%", hovermode="x unified")
+        st.plotly_chart(dd_compare, width="stretch", alt="Fund and benchmark drawdown paths on aligned observations.")
+        st.caption("Formula · Each series drawdown = value ÷ its running peak since the aligned baseline − 1.")
+    else:
+        st.info(f"Not enough overlapping {frequency.lower()} observations for the benchmark comparison.")
 
 st.subheader("Peer metric heatmap")
 st.caption("Compare funds across return and risk measures. Blank cells mean the required inputs or history are unavailable.")
