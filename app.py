@@ -10,7 +10,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from financial_analytics.fund_metrics import calculate_fund_peer_metrics
+from financial_analytics.fund_metrics import calculate_fund_peer_metrics, peer_growth_paths, FREQUENCIES
 from financial_analytics.peer_performance import load_peer_data, peer_growth_history
 
 st.set_page_config(page_title="Financial Analytics | Fund Research", page_icon="📈", layout="wide")
@@ -77,27 +77,46 @@ with st.sidebar:
     subset = data.loc[data.category.eq(category) & data.plan_type.eq(plan)]
     max_date = subset.nav_date.max().date()
     min_date = subset.nav_date.min().date()
-    as_of = st.date_input("As-of date", value=max_date, min_value=min_date, max_value=max_date)
-    period_years = st.selectbox(
-        "Analysis period",
-        [1, 3, 5, 10],
-        index=1,
-        format_func=lambda n: f"{n} year{'s' if n != 1 else ''}",
+    default_start = pd.Timestamp("2025-08-29").date()
+    if default_start < min_date or default_start >= max_date:
+        default_start = max(min_date, (pd.Timestamp(max_date) - pd.DateOffset(years=1)).date())
+    selected_dates = st.date_input(
+        "Analysis date range",
+        value=(default_start, max_date),
+        min_value=min_date,
+        max_value=max_date,
+    )
+    if isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 2:
+        start_date, as_of = selected_dates
+    elif isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 1:
+        start_date, as_of = selected_dates[0], max_date
+    else:
+        start_date, as_of = selected_dates, max_date
+    group_gaps = subset.groupby("scheme_id").nav_date.apply(
+        lambda values: pd.to_datetime(values).drop_duplicates().sort_values().diff().dt.days.median()
+    ).dropna()
+    default_frequency = "Weekly" if not group_gaps.empty and group_gaps.median() <= 10 else "Monthly"
+    frequency = st.segmented_control(
+        "Observation frequency",
+        options=["Weekly", "Monthly", "Quarterly", "Yearly"],
+        default=default_frequency,
     )
     benchmark_ids = sorted(
         benchmark_history.loc[
-            benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1"}),
+            benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1", "yes"}),
             "benchmark_id",
-        ]
-        .dropna()
-        .unique()
+        ].dropna().unique()
     )
     chosen_benchmark = st.selectbox("Benchmark (optional)", ["None"] + benchmark_ids)
     annual_rf_pct = st.number_input(
-        "Annual risk-free rate (%)", min_value=0.0, max_value=30.0, value=0.0, step=0.25
+        "Annual risk-free rate (%)", min_value=0.0, max_value=30.0, value=7.2, step=0.25
     )
-    st.caption("Direct and Regular plans are always analyzed separately.")
+    st.caption("Direct and Regular plans stay in separate peer groups. Weekly statistics require frequent NAV observations.")
 
+if pd.Timestamp(start_date) >= pd.Timestamp(as_of):
+    st.warning("Choose a start date before the end date.")
+    st.stop()
+frequency = frequency or default_frequency
 benchmark_id = None if chosen_benchmark == "None" else chosen_benchmark
 metrics, drawdowns = calculate_fund_peer_metrics(
     data,
@@ -105,7 +124,8 @@ metrics, drawdowns = calculate_fund_peer_metrics(
     category,
     plan,
     as_of_date=pd.Timestamp(as_of),
-    years=period_years,
+    start_date=pd.Timestamp(start_date),
+    frequency=frequency,
     benchmark_id=benchmark_id,
     annual_risk_free_rate=annual_rf_pct / 100,
 )
@@ -119,18 +139,36 @@ labels = {
 selected_label = st.selectbox("Focus fund", list(labels))
 selected_id = labels[selected_label]
 focus = metrics.loc[metrics.scheme_id.eq(selected_id)].iloc[0]
-latest_date = str(focus.period_end)
+latest_date = pd.Timestamp(as_of).date().isoformat()
 
-st.subheader(f"{focus.scheme_name}")
+peer_options = [(label, scheme_id) for label, scheme_id in labels.items() if scheme_id != selected_id]
+peer_labels = ["None"] + [label for label, _ in peer_options]
+peer_label = st.sidebar.selectbox("Highlight a peer", peer_labels)
+peer_id = next((scheme_id for label, scheme_id in peer_options if label == peer_label), None)
+
+st.subheader(str(focus.scheme_name))
 st.caption(
-    f"{category} · {plan} · {period_years}-year window ending {latest_date} · "
-    f"{len(metrics)} funds in peer group"
+    f"{category} · {plan} · {pd.Timestamp(start_date):%d %b %Y} to {latest_date} · "
+    f"{frequency.lower()} observations · {len(metrics)} schemes in peer group"
 )
 context = st.columns(3)
-context[0].metric("Peer group", f"{len(metrics)} funds", help="Only funds in the selected category and plan are included.")
-context[1].metric("Analysis window", f"{period_years} years", help=f"Selected end date: {latest_date}")
+context[0].metric("Peer group", f"{len(metrics)} funds", help="Only the selected category and plan are included.")
+context[1].metric("Frequency", frequency, help="Metrics and charts use the selected observation frequency.")
 context[2].metric("Benchmark status", "Selected" if benchmark_id else "Not selected",
-                  help=benchmark_id or "Benchmark-relative statistics need a manually selected benchmark.")
+                  help=benchmark_id or "Benchmark-relative statistics need a selected index.")
+if not metrics.cadence_available.any():
+    st.warning(
+        f"No {frequency.lower()} NAV cadence is available for this peer group in the selected date range. "
+        "Choose a supported frequency or rebuild local prepared data after the daily Direct NAV matrix is ingested."
+    )
+elif not bool(focus.cadence_available):
+    st.warning("This focus fund does not have enough observations at the selected frequency; its frequency-dependent measures are shown as N/A.")
+if benchmark_id:
+    st.info(
+        f"Benchmark selected: {benchmark_id} ({focus.benchmark_type}). Selection is manual because the Master has no official fund-to-benchmark mapping. "
+        "PRI excludes dividends; prefer a suitable TRI when available."
+    )
+st.caption(f"Risk-free assumption: {annual_rf_pct:.2f}% p.a. · Reported metrics use {frequency.lower()} observations.")
 if benchmark_id:
     series_type = str(focus.benchmark_type)
     st.info(
@@ -150,36 +188,42 @@ if annual_rf_pct == 0:
     )
 
 metric_specs = [
-    ("Return Since", "period_return", ".2%", "Selected analysis window"),
+    ("Information Ratio", "information_ratio", ".2f", "Benchmark CAGR difference / annualized tracking error"),
+    ("Sharpe Ratio", "sharpe_ratio", ".2f", f"Risk-free rate {annual_rf_pct:.2f}% p.a."),
+    ("Sortino Ratio", "sortino_ratio", ".2f", "CAGR divided by zero-target downside deviation"),
+    ("Tracking Error", "tracking_error", ".2%", f"Annualized {frequency.lower()} active-return volatility"),
+    ("IR Rank", "ir_rank", "d", "Rank within category and plan"),
+    ("Return Since", "period_return", ".2%", "End NAV / baseline NAV - 1"),
     ("Return Rank", "return_rank", "d", "Rank within category and plan"),
+    ("Sharpe Rank", "sharpe_rank", "d", "Rank within category and plan"),
+    ("Annualized Volatility", "annualized_volatility", ".2%", f"Annualized {frequency.lower()} return volatility"),
     ("Since Inception Return", "return_since_inception", ".2%", "Cumulative NAV change"),
     ("Since Inception Rank", "return_since_rank", "d", "Rank within category and plan"),
-    ("Sharpe Ratio", "sharpe_ratio", ".2f", f"Risk-free rate {annual_rf_pct:.2f}%"),
-    ("Sharpe Rank", "sharpe_rank", "d", "Rank within category and plan"),
-    ("Sortino Ratio", "sortino_ratio", ".2f", "Downside volatility adjusted"),
-    ("Information Ratio", "information_ratio", ".2f", "Requires selected benchmark"),
-    ("IR Rank", "ir_rank", "d", "Rank within category and plan"),
-    ("Tracking Error", "tracking_error", ".2%", "Annualized active-return volatility"),
-    ("Maximum Drawdown", "max_drawdown", ".2%", "Peak-to-trough NAV decline"),
-    ("Drawdown vs Benchmark", "drawdown_vs_benchmark", "+.2%", "Fund max drawdown minus benchmark"),
-    ("Alpha", "alpha", "+.2%", "Annualized Jensen alpha estimate"),
+    ("Maximum Drawdown", "max_drawdown", ".2%", "Worst peak-to-trough decline since baseline"),
+    ("Drawdown vs Benchmark", "drawdown_vs_benchmark", "+.2%", "Fund maximum drawdown minus benchmark maximum drawdown"),
+    ("Alpha", "alpha", "+.2%", "Annualized Jensen regression intercept"),
     ("Beta", "beta", ".2f", "Sensitivity to selected benchmark"),
-    ("Expense Ratio", "expense_ratio", ".2%", "Not present in supplied data"),
-    ("Portfolio Turnover Rate", "portfolio_turnover_rate", ".2%", "Not present as reported metric"),
+    ("Expense Ratio", "expense_ratio", ".2%", "Not present in supplied scheme-level data"),
+    ("Portfolio Turnover Rate", "portfolio_turnover_rate", ".2%", "Official turnover inputs not supplied"),
     ("Forward Ratio", "forward_ratio", ".2f", "Definition and forward inputs needed"),
 ]
 
-st.subheader("Key metrics")
-st.caption("Cards show the selected fund. Peer ranks are within the chosen category and plan; 1 is best.")
+st.subheader("Fund scorecard")
+st.caption("Peer averages are equal-weighted across eligible schemes. Rank 1 is best; unavailable inputs remain N/A.")
+rank_fields = {"information_ratio": "ir_rank", "sharpe_ratio": "sharpe_rank", "period_return": "return_rank"}
 for offset in range(0, len(metric_specs), 4):
     cards = st.columns(4)
-    for card, (label, key, fmt, description) in zip(
-        cards, metric_specs[offset : offset + 4], strict=False
-    ):
+    for card, (label, key, fmt, description) in zip(cards, metric_specs[offset : offset + 4], strict=False):
         raw = focus.get(key, np.nan)
         val = "N/A" if pd.isna(raw) else format(raw, fmt)
         card.metric(label, val, help=description, border=True)
-
+        if key in metrics:
+            average = metrics[key].mean()
+            if pd.notna(average):
+                card.caption(f"Peer average · {format(average, fmt)}")
+        rank_key = rank_fields.get(key)
+        if rank_key and pd.notna(focus.get(rank_key, np.nan)):
+            card.caption(f"Rank {int(focus[rank_key])} / {int(metrics[key].notna().sum())}")
 with st.expander("Why some metrics show N/A", expanded=False):
     st.markdown(
         """
