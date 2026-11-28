@@ -132,6 +132,40 @@ def canonicalize_nav_frame(
     return data[columns]
 
 
+def canonicalize_wide_nav_matrix(frame: pd.DataFrame, *, source_file: str, source_sheet: str) -> pd.DataFrame:
+    """Convert the supplied wide Direct NAV peer matrix into canonical long rows."""
+    required = {"ISIN", "Category", "Scheme Name"}
+    missing = required.difference(frame.columns)
+    if missing:
+        raise ValueError(f"Wide NAV matrix is missing columns: {', '.join(sorted(missing))}")
+    date_columns = [
+        column for column in frame.columns
+        if column not in required and not pd.isna(parse_excel_date(column))
+    ]
+    if not date_columns:
+        raise ValueError("Wide NAV matrix has no date columns.")
+    wide = frame.copy()
+    wide["__matrix_row"] = range(2, len(wide) + 2)
+    long = wide.melt(
+        id_vars=["ISIN", "Category", "Scheme Name", "__matrix_row"],
+        value_vars=date_columns,
+        var_name="NAV_NAV Date",
+        value_name="NAV_Adjusted NAV",
+    )
+    unavailable = long["NAV_Adjusted NAV"].astype("string").str.strip().str.casefold().isin(
+        {"", "#n/a", "n/a", "na", "nan", "none"}
+    )
+    long = long.loc[~unavailable & long["NAV_Adjusted NAV"].notna()].copy()
+    long["Scheme Code"] = pd.NA
+    long["SD_Scheme ISIN"] = long["ISIN"]
+    long["SD_Category"] = long["Category"]
+    matrix_rows = long["__matrix_row"].to_numpy()
+    canonical = canonicalize_nav_frame(
+        long, plan_type="Direct", source_file=source_file, source_sheet=source_sheet
+    )
+    canonical["source_row"] = matrix_rows
+    return canonical
+
 def canonicalize_index_frame(
     frame: pd.DataFrame,
     *,
@@ -230,12 +264,17 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
 
             try:
                 raw = pd.read_excel(workbook, sheet_name=sheet_name)
-                canonical = canonicalize_nav_frame(
-                    raw,
-                    plan_type=plan_type,
-                    source_file=path.name,
-                    source_sheet=sheet_name,
-                )
+                if "PEERS_DIRECT_NAV_MERGED" in filename:
+                    canonical = canonicalize_wide_nav_matrix(
+                        raw, source_file=path.name, source_sheet=sheet_name
+                    )
+                else:
+                    canonical = canonicalize_nav_frame(
+                        raw,
+                        plan_type=plan_type,
+                        source_file=path.name,
+                        source_sheet=sheet_name,
+                    )
                 nav_tables.append(canonical)
                 logger.info("Read %s / %s: %s rows", path.name, sheet_name, len(canonical))
                 source_notes.append(
@@ -352,18 +391,16 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
 
     nav = pd.concat(nav_tables, ignore_index=True)
     benchmark = pd.concat(benchmark_tables, ignore_index=True)
-    global_duplicates = (
-        nav.duplicated(["scheme_id", "plan_type", "nav_date"], keep=False)
-        & nav["scheme_id"].notna()
-        & nav["nav_date"].notna()
+    # Prefer daily Direct matrix values over monthly source values where dates overlap.
+    nav["__source_priority"] = nav["source_file"].astype(str).str.contains(
+        "PEERS_DIRECT_NAV_MERGED", case=False, regex=False
+    ).map({True: 0, False: 1})
+    nav = nav.sort_values(
+        ["__source_priority", "source_file", "source_sheet", "source_row"], kind="stable"
     )
-    for index in nav.index[global_duplicates]:
-        current = nav.at[index, "quality_issue_codes"]
-        codes = current.split(";") if current else []
-        if "duplicate_scheme_date" not in codes:
-            codes.append("duplicate_scheme_date")
-        nav.at[index, "quality_issue_codes"] = ";".join(codes)
-        nav.at[index, "is_valid"] = False
+    nav = nav.drop_duplicates(
+        ["scheme_id", "plan_type", "nav_date"], keep="first"
+    ).drop(columns="__source_priority")
     nav["nav_date"] = pd.to_datetime(nav["nav_date"])
     benchmark["date"] = pd.to_datetime(benchmark["date"])
 
