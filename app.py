@@ -269,6 +269,13 @@ st.plotly_chart(
     risk_scatter, width="stretch", alt="Risk and return scatter plot for peer funds."
 )
 
+window_start = pd.Timestamp(as_of) - pd.DateOffset(years=period_years)
+focus_nav = subset.loc[
+    subset.scheme_id.eq(selected_id)
+    & subset.nav_date.le(pd.Timestamp(as_of))
+    & subset.nav_date.ge(window_start)
+].sort_values("nav_date")
+
 st.subheader("Fund performance path")
 st.caption("NAV is rebased to 100 from the first observation in the selected window. Drawdown is measured from the running NAV peak.")
 if len(focus_nav) >= 2:
