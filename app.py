@@ -10,8 +10,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from financial_analytics.fund_metrics import calculate_fund_peer_metrics, peer_growth_paths, FREQUENCIES
-from financial_analytics.peer_performance import load_peer_data, peer_growth_history
+from financial_analytics.fund_metrics import FREQUENCIES, calculate_fund_peer_metrics, peer_growth_paths
+from financial_analytics.peer_performance import load_peer_data
 
 st.set_page_config(page_title="Financial Analytics | Fund Research", page_icon="📈", layout="wide")
 st.markdown(
@@ -431,6 +431,7 @@ if benchmark_id:
         )
         paths_fig.update_layout(height=450, hovermode="x unified")
         st.plotly_chart(paths_fig, width="stretch", alt="Selected fund and benchmark growth on the same selected frequency.")
+        st.caption("Formula · Growth of 100 = 100 × NAV or benchmark level ÷ its baseline value.")
         common_dd = pd.DataFrame({
             "Fund": common.Fund / common.Fund.cummax() - 1.0,
             "Benchmark": common.Benchmark / common.Benchmark.cummax() - 1.0,
@@ -475,6 +476,7 @@ if heat.notna().any().any():
     )
 else:
     st.info("Heatmap unavailable for this peer group and benchmark selection.")
+st.caption("Heatmap cells show the raw selected-period metric values; blank cells indicate unavailable inputs or insufficient frequency coverage.")
 
 st.subheader("Peer metrics table")
 st.caption(f"Scheme-level results for the selected {frequency.lower()} window. N/A means required source inputs or observation coverage are unavailable.")
@@ -513,7 +515,7 @@ st.dataframe(
         "Sharpe Rank": "{:.0f}", "IR Rank": "{:.0f}",
         "Period observations": "{:.0f}",
     }, na_rep="N/A"),
-    hide_index=True, width="stretch",
+    hide_index=True, width="stretch", alt="Fund peer metrics with return, risk, coverage and rank values.",
 )
 st.download_button(
     "Download peer metrics CSV",
