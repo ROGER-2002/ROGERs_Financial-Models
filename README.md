@@ -5,7 +5,7 @@ A practical project for mutual-fund and stock research, portfolio risk analysis,
 ## Current status
 
 - The Streamlit app compares a selected fund with its same-category, same-plan peers and shows fund metric cards, interactive charts, a peer heatmap, and CSV/standalone HTML exports.
-- The application uses data from the INPUT folder locally; source data remain excluded from GitHub.
+- Data from the INPUT folder are being prepared for local use.
 - Prepared NAV history and local PRI/TRI benchmark series feed the fund peer analytics app. Original workbooks remain local, and Microsoft Fabric is not connected yet.
 - Keep all source, master, generated data, and runtime logs local. INPUT/, MASTER/, OUTPUT/, and logs/ are excluded from GitHub.
 
