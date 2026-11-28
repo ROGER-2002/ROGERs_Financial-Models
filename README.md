@@ -5,7 +5,7 @@ A practical project for mutual-fund and stock research, portfolio risk analysis,
 ## Current status
 
 - The Streamlit app still runs on clearly labelled synthetic demonstration data.
-- The local INPUT folder contains user-supplied mutual-fund NAVs, portfolio holdings, stock-price history, and index series.
+- Data from the INPUT folder are being prepared for local use.
 - Those workbooks are not yet connected to the app or Fabric. Outputs from the demo are not investment research or recommendations.
 - Keep all source, master, generated data, and runtime logs local. INPUT/, MASTER/, OUTPUT/, and logs/ are excluded from GitHub.
 
@@ -75,5 +75,3 @@ For development checks:
 ## Repository links
 
 See the [implementation roadmap](docs/implementation-roadmap.md), [architecture](docs/architecture.md), [data intake guide](docs/data-intake.md), and [tooling options](docs/tooling-options.md).
-
-
