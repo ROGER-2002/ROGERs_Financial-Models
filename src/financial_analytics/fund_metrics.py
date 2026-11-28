@@ -40,14 +40,19 @@ def _cagr(values: pd.Series) -> float:
 
 def _period_path(series: pd.Series, start: pd.Timestamp, end: pd.Timestamp, tolerance_days: int) -> pd.Series:
     available = series.loc[series.index <= end]
-    baseline = available.loc[available.index <= start]
-    if baseline.empty:
+    before = available.loc[available.index <= start]
+    after = available.loc[available.index > start]
+    candidates = []
+    if not before.empty:
+        candidates.append(pd.Timestamp(before.index[-1]))
+    if not after.empty:
+        candidates.append(pd.Timestamp(after.index[0]))
+    if not candidates:
         return pd.Series(dtype=float)
-    baseline_date = pd.Timestamp(baseline.index[-1])
-    if (start - baseline_date).days > tolerance_days:
+    baseline_date = min(candidates, key=lambda date: abs((date - start).days))
+    if abs((start - baseline_date).days) > tolerance_days:
         return pd.Series(dtype=float)
-    later = available.loc[available.index > baseline_date]
-    return pd.concat([baseline.iloc[[-1]], later]).astype(float)
+    return available.loc[available.index >= baseline_date].astype(float)
 
 
 def _blank_metrics() -> dict[str, float]:
@@ -122,6 +127,47 @@ def _risk_metrics(
         )
         result["alpha"] = float(periodic_alpha * periods_per_year)
     return result
+
+
+def peer_growth_paths(
+    data: pd.DataFrame,
+    category: str,
+    plan_type: str,
+    *,
+    start_date: str | pd.Timestamp,
+    end_date: str | pd.Timestamp,
+    frequency: str,
+) -> pd.DataFrame:
+    """Return peer NAV paths rebased to 100 at the closest valid period baseline."""
+    if frequency not in FREQUENCIES:
+        raise ValueError(f"Unsupported frequency: {frequency}")
+    rule, _, cadence_limit = FREQUENCIES[frequency]
+    start = pd.Timestamp(start_date).normalize()
+    end = pd.Timestamp(end_date).normalize()
+    group = data.loc[
+        data.category.eq(category) & data.plan_type.eq(plan_type) & data.nav_date.le(end)
+    ]
+    pieces = []
+    for scheme_id, rows in group.groupby("scheme_id", sort=False):
+        dates = pd.to_datetime(rows.nav_date, errors="coerce").dropna().sort_values()
+        in_window = dates.loc[(dates >= start - pd.Timedelta(days=cadence_limit)) & (dates <= end)]
+        median_gap = in_window.diff().dt.days.median() if len(in_window) > 1 else np.nan
+        if pd.isna(median_gap) or median_gap > cadence_limit:
+            continue
+        nav = _resampled_series(rows, "nav_date", "nav", rule)
+        path = _period_path(nav, start, end, cadence_limit)
+        if len(path) < 2 or path.iloc[0] <= 0:
+            continue
+        meta = rows.sort_values("nav_date").iloc[-1]
+        pieces.append(pd.DataFrame({
+            "date": path.index,
+            "scheme_id": scheme_id,
+            "scheme_name": meta.get("scheme_name", str(scheme_id)),
+            "growth_index": path.to_numpy() / float(path.iloc[0]) * 100.0,
+        }))
+    return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(
+        columns=["date", "scheme_id", "scheme_name", "growth_index"]
+    )
 
 
 def calculate_fund_peer_metrics(
