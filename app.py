@@ -477,211 +477,144 @@ else:
     st.info("Heatmap unavailable for this peer group and benchmark selection.")
 
 st.subheader("Peer metrics table")
-st.caption("Use the download button below to retain the underlying peer metrics as CSV.")
+st.caption(f"Scheme-level results for the selected {frequency.lower()} window. N/A means required source inputs or observation coverage are unavailable.")
 display_cols = [
-    "scheme_name",
-    "period_return",
-    "return_rank",
-    "return_since_inception",
-    "return_since_rank",
-    "sharpe_ratio",
-    "sharpe_rank",
-    "sortino_ratio",
-    "information_ratio",
-    "ir_rank",
-    "tracking_error",
-    "alpha",
-    "beta",
-    "max_drawdown",
-    "drawdown_vs_benchmark",
-    "expense_ratio",
-    "portfolio_turnover_rate",
-    "forward_ratio",
-    "observations",
+    "scheme_name", "period_return", "annualized_return", "return_rank",
+    "return_since_inception", "return_since_rank", "sharpe_ratio", "sharpe_rank",
+    "sortino_ratio", "information_ratio", "ir_rank", "tracking_error",
+    "annualized_volatility", "alpha", "beta", "max_drawdown",
+    "drawdown_vs_benchmark", "expense_ratio", "portfolio_turnover_rate",
+    "forward_ratio", "observations",
 ]
+display_labels = {
+    "scheme_name": "Fund", "period_return": "Return Since",
+    "annualized_return": "CAGR", "return_rank": "Return Rank",
+    "return_since_inception": "Since Inception Return",
+    "return_since_rank": "Since Inception Rank", "sharpe_ratio": "Sharpe Ratio",
+    "sharpe_rank": "Sharpe Rank", "sortino_ratio": "Sortino Ratio",
+    "information_ratio": "Information Ratio", "ir_rank": "IR Rank",
+    "tracking_error": "Tracking Error", "annualized_volatility": "Annualized Volatility",
+    "alpha": "Alpha", "beta": "Beta", "max_drawdown": "Maximum Drawdown",
+    "drawdown_vs_benchmark": "Drawdown vs Benchmark", "expense_ratio": "Expense Ratio",
+    "portfolio_turnover_rate": "Portfolio Turnover Rate",
+    "forward_ratio": "Forward Ratio", "observations": "Period observations",
+}
+display_table = metrics[display_cols].rename(columns=display_labels)
 st.dataframe(
-    metrics[display_cols]
-    .rename(
-        columns={
-            "scheme_name": "Fund",
-            "period_return": "Return Since",
-            "return_rank": "Return Rank",
-            "return_since_inception": "Since Inception Return",
-            "return_since_rank": "Since Inception Rank",
-            "sharpe_ratio": "Sharpe Ratio",
-            "sharpe_rank": "Sharpe Rank",
-            "sortino_ratio": "Sortino Ratio",
-            "information_ratio": "Information Ratio",
-            "ir_rank": "IR Rank",
-            "tracking_error": "Tracking Error",
-            "alpha": "Alpha",
-            "beta": "Beta",
-            "max_drawdown": "Maximum Drawdown",
-            "drawdown_vs_benchmark": "Drawdown vs Benchmark",
-            "expense_ratio": "Expense Ratio",
-            "portfolio_turnover_rate": "Portfolio Turnover Rate",
-            "forward_ratio": "Forward Ratio",
-            "observations": "Monthly observations",
-        }
-    )
-    .style.format(
-        {
-            "Return Since": "{:.2%}",
-            "Since Inception Return": "{:.2%}",
-            "Sharpe Ratio": "{:.2f}",
-            "Sortino Ratio": "{:.2f}",
-            "Information Ratio": "{:.2f}",
-            "Tracking Error": "{:.2%}",
-            "Alpha": "{:.2%}",
-            "Beta": "{:.2f}",
-            "Maximum Drawdown": "{:.2%}",
-            "Drawdown vs Benchmark": "{:+.2%}",
-            "Expense Ratio": "{:.2%}",
-            "Portfolio Turnover Rate": "{:.2%}",
-            "Forward Ratio": "{:.2f}",
-        },
-        na_rep="N/A",
-    ),
-    hide_index=True,
-    width="stretch",
+    display_table.style.format({
+        "Return Since": "{:.2%}", "CAGR": "{:.2%}",
+        "Since Inception Return": "{:.2%}", "Sharpe Ratio": "{:.2f}",
+        "Sortino Ratio": "{:.2f}", "Information Ratio": "{:.2f}",
+        "Tracking Error": "{:.2%}", "Annualized Volatility": "{:.2%}",
+        "Alpha": "{:.2%}", "Beta": "{:.2f}", "Maximum Drawdown": "{:.2%}",
+        "Drawdown vs Benchmark": "{:+.2%}", "Expense Ratio": "{:.2%}",
+        "Portfolio Turnover Rate": "{:.2%}", "Forward Ratio": "{:.2f}",
+        "Return Rank": "{:.0f}", "Since Inception Rank": "{:.0f}",
+        "Sharpe Rank": "{:.0f}", "IR Rank": "{:.0f}",
+        "Period observations": "{:.0f}",
+    }, na_rep="N/A"),
+    hide_index=True, width="stretch",
 )
-
 st.download_button(
-    "Download peer metric CSV",
+    "Download peer metrics CSV",
     metrics.to_csv(index=False).encode("utf-8"),
-    file_name=(
-        f"{re.sub(r'[^a-z0-9]+', '-', category.lower()).strip('-')}-{plan.lower()}-metrics.csv"
-    ),
+    file_name=f"{re.sub(r'[^a-z0-9]+', '-', category.lower()).strip('-')}-{plan.lower()}-{frequency.lower()}-metrics.csv",
     mime="text/csv",
 )
 
 with st.expander("Definitions and interpretation"):
-    st.markdown(
-        """
-        - **Sharpe:** annualized excess return divided by annualized volatility.
-        - **Sortino:** annualized excess return divided by downside deviation.
-        - **Tracking Error:** annualized standard deviation of monthly active returns.
-        - **Information Ratio:** annualized average active return divided by Tracking Error.
-        - **Alpha / Beta:** annualized regression intercept and benchmark sensitivity estimate.
-        - **Drawdown vs Benchmark:** fund max drawdown minus benchmark max drawdown; negative
-          means the fund's worst decline was deeper.
-        - **Ranks:** ascending rank number, with 1 best.
-        - **Return Since:** cumulative return for the selected period. Since-inception return
-          uses each scheme's first and latest available NAV.
-        - Metrics use the supplied Adjusted NAV observations. Past results do not predict future
-          performance.
-        """
-    )
+    st.markdown(f"""
+    - **Period return:** ending NAV ÷ baseline NAV − 1.
+    - **CAGR:** (ending value ÷ starting value)^(365.25 ÷ elapsed calendar days) − 1.
+    - **Annualized volatility:** sample standard deviation of {frequency.lower()} returns × √{FREQUENCIES[frequency][1]}.
+    - **Tracking error:** sample standard deviation of aligned active returns × √{FREQUENCIES[frequency][1]}.
+    - **Information Ratio:** (aligned fund CAGR − aligned benchmark CAGR) ÷ annualized tracking error.
+    - **Downside deviation:** √({FREQUENCIES[frequency][1]} × mean(min(period return, 0)^2)); target return is 0%.
+    - **Sortino:** fund CAGR ÷ downside deviation. **Sharpe:** (fund CAGR − {annual_rf_pct:.2f}% risk-free rate) ÷ annualized volatility.
+    - **Drawdown:** periodic NAV ÷ running peak since the selected baseline − 1.
+    - Ratios and ranks use the same category and plan peer group. The report shows one chosen frequency at a time.
+    - Expense ratio and official turnover rate need scheme-level inputs. The supplied sources do not provide them.
+    """)
 
-# Build a standalone report following the supplied reference's hierarchy:
-# report heading, selected-scheme cards, peer legend, then one chart section per metric.
+formula_by_metric = {
+    "period_return": "Return since baseline = ending NAV ÷ baseline NAV − 1.",
+    "annualized_return": "CAGR = (ending value ÷ starting value)^(365.25 ÷ elapsed calendar days) − 1.",
+    "information_ratio": "IR = (aligned fund CAGR − aligned benchmark CAGR) ÷ annualized tracking error.",
+    "sharpe_ratio": f"Sharpe = (fund CAGR − {annual_rf_pct:.2f}% risk-free rate) ÷ annualized volatility.",
+    "sortino_ratio": "Sortino = fund CAGR ÷ annualized downside deviation; target return = 0%.",
+    "tracking_error": f"Tracking error = sample SD of aligned {frequency.lower()} excess returns × √{FREQUENCIES[frequency][1]}.",
+    "annualized_volatility": f"Volatility = sample SD of {frequency.lower()} fund returns × √{FREQUENCIES[frequency][1]}.",
+    "max_drawdown": "Drawdown = periodic NAV ÷ running peak since baseline − 1; maximum is the lowest drawdown.",
+    "drawdown_vs_benchmark": "Fund maximum drawdown − benchmark maximum drawdown on aligned observations.",
+    "alpha": "Annualized Jensen regression intercept using aligned periodic returns and the selected risk-free rate.",
+    "beta": "Covariance(fund returns, benchmark returns) ÷ variance(benchmark returns).",
+    "return_rank": "Rank by return since baseline within category and plan; 1 is best.",
+    "sharpe_rank": "Rank by Sharpe ratio within category and plan; 1 is best.",
+    "ir_rank": "Rank by Information Ratio within category and plan; 1 is best.",
+    "return_since_inception": "Latest available NAV ÷ first available NAV − 1.",
+    "expense_ratio": "Not available: scheme-level expense data is not present in the supplied inputs.",
+    "portfolio_turnover_rate": "Not available: official turnover inputs are not present in the supplied inputs.",
+    "forward_ratio": "Not calculated: a definition and forward estimates are required.",
+}
 report_metric_labels = {
-    "scheme_name": "Fund",
-    "period_return": "Return in period",
-    "return_rank": "Return rank",
-    "return_since_inception": "Since-inception return",
-    "return_since_rank": "Since-inception rank",
-    "sharpe_ratio": "Sharpe ratio",
-    "sharpe_rank": "Sharpe rank",
-    "sortino_ratio": "Sortino ratio",
-    "information_ratio": "Information ratio",
-    "ir_rank": "IR rank",
-    "tracking_error": "Tracking error",
-    "alpha": "Alpha",
-    "beta": "Beta",
-    "max_drawdown": "Maximum drawdown",
-    "drawdown_vs_benchmark": "Drawdown vs benchmark",
-    "expense_ratio": "Expense ratio",
-    "portfolio_turnover_rate": "Portfolio turnover rate",
-    "forward_ratio": "Forward ratio",
-    "observations": "Monthly observations",
+    "scheme_name": "Fund", "period_return": "Return Since", "annualized_return": "CAGR",
+    "return_rank": "Return Rank", "return_since_inception": "Since Inception Return",
+    "return_since_rank": "Since Inception Rank", "sharpe_ratio": "Sharpe Ratio",
+    "sharpe_rank": "Sharpe Rank", "sortino_ratio": "Sortino Ratio",
+    "information_ratio": "Information Ratio", "ir_rank": "IR Rank",
+    "tracking_error": "Tracking Error", "annualized_volatility": "Annualized Volatility",
+    "alpha": "Alpha", "beta": "Beta", "max_drawdown": "Maximum Drawdown",
+    "drawdown_vs_benchmark": "Drawdown vs Benchmark", "expense_ratio": "Expense Ratio",
+    "portfolio_turnover_rate": "Portfolio Turnover Rate", "forward_ratio": "Forward Ratio",
+    "observations": "Period observations",
 }
 report_table = metrics[display_cols].rename(columns=report_metric_labels).copy()
 report_table["Fund"] = report_table["Fund"].map(html.escape)
-for column in [
-    "Return in period",
-    "Since-inception return",
-    "Tracking error",
-    "Alpha",
-    "Maximum drawdown",
-    "Drawdown vs benchmark",
-    "Expense ratio",
-    "Portfolio turnover rate",
-]:
-    report_table[column] = report_table[column].map(
-        lambda value: f"{value:.2%}" if pd.notna(value) else "N/A"
-    )
-for column in ["Sharpe ratio", "Sortino ratio", "Information ratio", "Beta", "Forward ratio"]:
-    report_table[column] = report_table[column].map(
-        lambda value: f"{value:.2f}" if pd.notna(value) else "N/A"
-    )
-for column in [
-    "Return rank",
-    "Since-inception rank",
-    "Sharpe rank",
-    "IR rank",
-    "Monthly observations",
-]:
-    report_table[column] = report_table[column].map(
-        lambda value: str(int(value)) if pd.notna(value) else "N/A"
-    )
-table_html = report_table.to_html(
-    index=False,
-    escape=False,
-    border=0,
-    na_rep="N/A",
-    float_format=lambda value: f"{value:.2%}" if abs(value) < 1 else f"{value:.2f}",
-    classes="peer-table",
-)
-
+percent_columns = [
+    "Return Since", "CAGR", "Since Inception Return", "Tracking Error",
+    "Annualized Volatility", "Alpha", "Maximum Drawdown", "Drawdown vs Benchmark",
+    "Expense Ratio", "Portfolio Turnover Rate",
+]
+for column in percent_columns:
+    report_table[column] = report_table[column].map(lambda value: f"{value:.2%}" if pd.notna(value) else "N/A")
+for column in ["Sharpe Ratio", "Sortino Ratio", "Information Ratio", "Beta", "Forward Ratio"]:
+    report_table[column] = report_table[column].map(lambda value: f"{value:.2f}" if pd.notna(value) else "N/A")
+for column in ["Return Rank", "Since Inception Rank", "Sharpe Rank", "IR Rank", "Period observations"]:
+    report_table[column] = report_table[column].map(lambda value: str(int(value)) if pd.notna(value) else "N/A")
+table_html = report_table.to_html(index=False, escape=False, border=0, na_rep="N/A", classes="peer-table")
 
 def metric_display(key: str, format_spec: str) -> str:
     value = focus.get(key, np.nan)
     return "N/A" if pd.isna(value) else format(value, format_spec)
 
-
 card_reasons = {
-    "Information Ratio": "Needs a selected benchmark and enough aligned monthly returns.",
-    "IR Rank": "Needs a valid Information Ratio for enough peer funds.",
-    "Tracking Error": "Needs overlapping fund and benchmark return observations.",
-    "Drawdown vs Benchmark": "Needs a selected benchmark with overlapping history.",
-    "Alpha": "Needs a selected benchmark and sufficient overlapping returns.",
+    "Information Ratio": "Needs a selected benchmark and overlapping observations.",
+    "IR Rank": "Needs valid Information Ratios for the peer group.",
+    "Tracking Error": "Needs aligned fund and benchmark observations.",
+    "Drawdown vs Benchmark": "Needs a selected benchmark and overlapping history.",
+    "Alpha": "Needs a selected benchmark and sufficient aligned returns.",
     "Beta": "Needs a selected benchmark with varying returns.",
     "Expense Ratio": "Scheme-level expense-ratio data was not supplied.",
     "Portfolio Turnover Rate": "Official turnover inputs were not supplied.",
-    "Forward Ratio": "Please define the intended formula and supply forward estimates.",
-    "Sharpe Ratio": "Needs sufficient period history and non-zero volatility.",
-    "Sortino Ratio": "Needs sufficient period history and downside observations.",
-    "Return Rank": "Insufficient NAV coverage for the selected period.",
+    "Forward Ratio": "A definition and forward estimates are needed.",
+    "Sharpe Ratio": "Needs sufficient observations and non-zero volatility.",
+    "Sortino Ratio": "Needs negative-return observations to estimate downside deviation.",
+    "Return Rank": "Insufficient observations for the selected frequency and range.",
     "Sharpe Rank": "Insufficient valid Sharpe values in this peer group.",
-    "Return Since": "Insufficient NAV coverage for the selected period.",
+    "Return Since": "Insufficient data near the selected baseline or end date.",
     "Since Inception Return": "Needs at least two valid NAV observations.",
     "Since Inception Rank": "Needs at least two valid NAV observations.",
-    "Maximum Drawdown": "Insufficient NAV coverage for the selected period.",
+    "Maximum Drawdown": "Insufficient observations for the selected frequency and range.",
 }
 metric_card_html = []
 html_metric_order = [
-    "Information Ratio",
-    "Sortino Ratio",
-    "Tracking Error",
-    "IR Rank",
-    "Maximum Drawdown",
-    "Drawdown vs Benchmark",
-    "Sharpe Ratio",
-    "Sharpe Rank",
-    "Return Since",
-    "Return Rank",
-    "Since Inception Return",
-    "Since Inception Rank",
-    "Alpha",
-    "Beta",
-    "Expense Ratio",
-    "Portfolio Turnover Rate",
-    "Forward Ratio",
+    "Information Ratio", "Sharpe Ratio", "Sortino Ratio", "Tracking Error",
+    "IR Rank", "Return Since", "Return Rank", "Sharpe Rank",
+    "Annualized Volatility", "Maximum Drawdown", "Drawdown vs Benchmark",
+    "Since Inception Return", "Since Inception Rank", "Alpha", "Beta",
+    "Expense Ratio", "Portfolio Turnover Rate", "Forward Ratio",
 ]
-specs_by_label = {
-    label: (key, format_spec, description) for label, key, format_spec, description in metric_specs
-}
+specs_by_label = {label: (key, format_spec, description) for label, key, format_spec, description in metric_specs}
 for label in html_metric_order:
     key, format_spec, description = specs_by_label[label]
     value = metric_display(key, format_spec)
@@ -693,19 +626,19 @@ for label in html_metric_order:
 
 report_charts = []
 chart_specs = [
-    ("period_return", f"Return over {period_years} year(s)", True),
+    ("period_return", "Return since baseline", True),
     ("information_ratio", "Information Ratio", False),
-    ("sortino_ratio", "Sortino Ratio", False),
-    ("tracking_error", "Tracking Error (annualized)", True),
     ("sharpe_ratio", "Sharpe Ratio", False),
+    ("sortino_ratio", "Sortino Ratio", False),
+    ("tracking_error", "Tracking Error", True),
+    ("annualized_volatility", "Annualized Volatility", True),
     ("max_drawdown", "Maximum Drawdown", True),
     ("drawdown_vs_benchmark", "Drawdown vs Benchmark", True),
-    ("alpha", "Alpha", True),
-    ("beta", "Beta", False),
     ("return_rank", "Return Rank (1 is best)", False),
     ("sharpe_rank", "Sharpe Rank (1 is best)", False),
-    ("ir_rank", "Information Ratio Rank (1 is best)", False),
-    ("return_since_inception", "Since-Inception Return", True),
+    ("ir_rank", "IR Rank (1 is best)", False),
+    ("return_since_inception", "Since Inception Return", True),
+    ("alpha", "Alpha", True), ("beta", "Beta", False),
     ("expense_ratio", "Expense Ratio", True),
     ("portfolio_turnover_rate", "Portfolio Turnover Rate", True),
     ("forward_ratio", "Forward Ratio", False),
@@ -713,133 +646,103 @@ chart_specs = [
 include_plotly = True
 for metric_key, metric_title, is_percent in chart_specs:
     if metrics[metric_key].notna().any():
-        chart = peer_bar(metric_key, metric_title, percent=is_percent)
-        chart_html = chart.to_html(
-            full_html=False,
-            include_plotlyjs=include_plotly,
-            config={"responsive": True, "displaylogo": False},
-        )
+        lower_is_better = metric_key in {"tracking_error", "annualized_volatility", "return_rank", "sharpe_rank", "ir_rank"}
+        ascending = (metric_order == "Best first") == lower_is_better
+        chart = peer_bar(metric_key, metric_title, percent=is_percent, ascending=ascending)
+        chart_html = chart.to_html(full_html=False, include_plotlyjs=include_plotly, config={"responsive": True, "displaylogo": False})
         include_plotly = False
         report_charts.append(
             f"<section class='chart-section'><h2>{html.escape(metric_title)}</h2>"
-            f"<p class='chart-meta'>Selected fund highlighted against {len(metrics) - 1} peers · "
-            f"{period_years}-year period ending {html.escape(latest_date)}</p>"
-            f"{chart_html}</section>"
+            f"<p class='chart-meta'>{frequency} · {html.escape(str(start_date))} to {html.escape(latest_date)} · {int(metrics[metric_key].notna().sum())} eligible schemes</p>"
+            f"<div class='chart-body'>{chart_html}</div>"
+            f"<p class='formula'>Formula · {html.escape(formula_by_metric.get(metric_key, metric_title))}</p></section>"
         )
 
-growth_for_report = peer_growth_history(
-    data,
-    category,
-    plan,
-    selected_id,
-    as_of_date=pd.Timestamp(as_of),
-    years=period_years,
-)
-if not growth_for_report.empty:
-    growth_chart = px.line(
-        growth_for_report,
-        x="nav_date",
-        y=["Selected fund", "Peer median"],
-        title="Growth of 100 · selected fund and peer median",
-        labels={"nav_date": "Date", "value": "Value of 100", "variable": "Series"},
-        color_discrete_map={"Selected fund": "#247956", "Peer median": "#a1b9c5"},
-    )
-    growth_chart.update_layout(height=430, hovermode="x unified")
-    growth_html = growth_chart.to_html(
-        full_html=False,
-        include_plotlyjs=include_plotly,
-        config={"responsive": True, "displaylogo": False},
-    )
+if not growth_paths.empty:
+    report_growth = go.Figure()
+    for scheme_id, path_rows in growth_paths.groupby("scheme_id", sort=False):
+        if scheme_id in {selected_id, peer_id}:
+            continue
+        report_growth.add_trace(go.Scatter(
+            x=path_rows.date, y=path_rows.growth_index, mode="lines", name="Peer funds",
+            legendgroup="peers", showlegend=not any(trace.name == "Peer funds" for trace in report_growth.data),
+            line={"color": "rgba(149,169,183,0.30)", "width": 1},
+        ))
+    avg_growth = growth_paths.groupby("date", as_index=False).growth_index.mean()
+    report_growth.add_trace(go.Scatter(x=avg_growth.date, y=avg_growth.growth_index, mode="lines", name="Category average", line={"color": "#3987b7", "width": 2.5}))
+    if peer_id:
+        report_peer = growth_paths.loc[growth_paths.scheme_id.eq(peer_id)]
+        if not report_peer.empty:
+            report_growth.add_trace(go.Scatter(x=report_peer.date, y=report_peer.growth_index, mode="lines", name="Highlighted peer", line={"color": "#d38a3d", "width": 2.5}))
+    report_selected = growth_paths.loc[growth_paths.scheme_id.eq(selected_id)]
+    if not report_selected.empty:
+        report_growth.add_trace(go.Scatter(x=report_selected.date, y=report_selected.growth_index, mode="lines", name=str(focus.scheme_name), line={"color": "#087f70", "width": 3}))
+    report_growth.add_hline(y=100, line_dash="dash", line_color="#9aaab2")
+    report_growth.update_layout(height=500, hovermode="x unified", yaxis={"title": "Growth index (baseline = 100)", "type": "log" if log_scale else "linear"}, title="Scheme performance · peer range and category average", legend_title_text="")
+    growth_html = report_growth.to_html(full_html=False, include_plotlyjs=include_plotly, config={"responsive": True, "displaylogo": False})
     include_plotly = False
     report_charts.append(
-        "<section class='chart-section'><h2>Scheme Performance</h2>"
-        "<p class='chart-meta'>Growth of 100 · fund versus category-plan peer median</p>"
-        f"{growth_html}</section>"
+        "<section class='chart-section chart-wide'><h2>Scheme performance</h2>"
+        f"<p class='chart-meta'>Growth of 100 · {frequency} observations · selected fund, category average and peers</p>"
+        f"{growth_html}<p class='formula'>Formula · Growth index = 100 × NAV ÷ NAV at the selected baseline. Category average is equal-weighted across schemes available at each date.</p></section>"
     )
 
 if benchmark_id:
-    report_benchmark = benchmark_history.loc[
+    report_bench = benchmark_history.loc[
         benchmark_history.benchmark_id.eq(benchmark_id)
-        & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1"})
+        & benchmark_history.is_valid.astype(str).str.casefold().isin({"true", "1", "yes"})
     ].copy()
-    report_benchmark["date"] = pd.to_datetime(report_benchmark["date"], errors="coerce")
-    report_benchmark["close"] = pd.to_numeric(report_benchmark["close"], errors="coerce")
-    report_benchmark = report_benchmark.dropna(subset=["date", "close"]).sort_values("date")
-    report_benchmark = report_benchmark.loc[
-        report_benchmark.date.between(window_start, pd.Timestamp(as_of))
-    ]
-    report_benchmark_monthly = (
-        report_benchmark.set_index("date")["close"].resample("ME").last().dropna()
-    )
-    report_fund_monthly = focus_nav.set_index("nav_date")["nav"].resample("ME").last().dropna()
-    report_paths = pd.concat(
-        [report_fund_monthly.rename("Selected fund"), report_benchmark_monthly.rename("Benchmark")],
-        axis=1,
-    ).dropna()
+    report_bench["date"] = pd.to_datetime(report_bench.date, errors="coerce")
+    report_bench["close"] = pd.to_numeric(report_bench.close, errors="coerce")
+    report_bench = report_bench.dropna(subset=["date", "close"]).sort_values("date")
+    report_bench_series = report_bench.set_index("date").close.resample(frequency_rule).last().dropna()
+    report_fund_series = subset.loc[subset.scheme_id.eq(selected_id)].set_index("nav_date").nav.resample(frequency_rule).last().dropna()
+    report_paths = pd.concat([report_fund_series.rename("Fund"), report_bench_series.rename("Benchmark")], axis=1).dropna()
+    report_paths = report_paths.loc[(report_paths.index >= pd.Timestamp(start_date) - pd.Timedelta(days=cadence_limit)) & (report_paths.index <= pd.Timestamp(as_of))]
     if len(report_paths) > 1:
-        report_drawdowns = report_paths / report_paths.iloc[0]
-        report_drawdowns = report_drawdowns.div(report_drawdowns.cummax()).sub(1)
-        report_drawdown_figure = px.line(
-            report_drawdowns.reset_index(names="Date"),
-            x="Date",
-            y=["Selected fund", "Benchmark"],
-            title="Drawdown since the start of the selected period",
-            labels={"value": "Drawdown", "variable": "Series"},
-            color_discrete_map={"Selected fund": "#247956", "Benchmark": "#a1b9c5"},
-        )
-        report_drawdown_figure.update_layout(height=430, yaxis_tickformat=".0%")
-        drawdown_html = report_drawdown_figure.to_html(
-            full_html=False,
-            include_plotlyjs=include_plotly,
-            config={"responsive": True, "displaylogo": False},
-        )
+        report_dd = pd.DataFrame({
+            "Fund": report_paths.Fund / report_paths.Fund.cummax() - 1.0,
+            "Benchmark": report_paths.Benchmark / report_paths.Benchmark.cummax() - 1.0,
+        }).reset_index(names="date")
+        report_dd_fig = px.line(report_dd, x="date", y=["Fund", "Benchmark"], title="Drawdown versus benchmark", color_discrete_map={"Fund": "#087f70", "Benchmark": "#d38a3d"}, labels={"value": "Drawdown", "variable": "Series"})
+        report_dd_fig.update_layout(height=420, yaxis_tickformat=".0%", hovermode="x unified")
+        dd_html = report_dd_fig.to_html(full_html=False, include_plotlyjs=include_plotly, config={"responsive": True, "displaylogo": False})
         include_plotly = False
         report_charts.append(
-            "<section class='chart-section'><h2>Drawdown vs Benchmark</h2>"
-            f"<p class='chart-meta'>{html.escape(str(focus.scheme_name))} vs "
-            f"{html.escape(benchmark_id)} · aligned monthly observations</p>"
-            f"{drawdown_html}</section>"
+            "<section class='chart-section chart-wide'><h2>Drawdown versus benchmark</h2>"
+            f"<p class='chart-meta'>{html.escape(benchmark_id)} · aligned {frequency.lower()} observations</p>{dd_html}"
+            f"<p class='formula'>Formula · Each drawdown = periodic value ÷ running peak since the selected baseline − 1.</p></section>"
         )
 
+benchmark_kind = str(focus.benchmark_type).upper() if benchmark_id else ""
 if benchmark_id:
-    benchmark_kind = str(focus.benchmark_type).upper()
     benchmark_note = (
         f"Selected benchmark: {html.escape(benchmark_id)} ({html.escape(benchmark_kind)}). "
-        + (
-            "PRI excludes dividends."
-            if benchmark_kind == "PRI"
-            else "TRI includes reinvested dividends, as defined by the source series."
-            if benchmark_kind == "TRI"
-            else "Check the benchmark return convention before interpreting results."
-        )
+        + ("PRI excludes dividends." if benchmark_kind == "PRI" else
+           "TRI includes reinvested income as defined by the source." if benchmark_kind == "TRI" else
+           "Check the benchmark return convention before interpretation.")
     )
 else:
-    benchmark_note = (
-        "Benchmark-relative measures are unavailable until you select a benchmark in the app."
-    )
+    benchmark_note = "Benchmark-relative measures are unavailable until a benchmark is selected."
 top_cards = "".join(metric_card_html)
 charts_html = "".join(report_charts)
-template_path = Path("templates/fund_peer_report.html")
-report = template_path.read_text(encoding="utf-8")
+report = Path("templates/fund_peer_report.html").read_text(encoding="utf-8")
 report_values = {
     "__PAGE_TITLE__": f"{html.escape(str(focus.scheme_name))} · Fund Peer Comparison",
-    "__CATEGORY__": html.escape(category),
-    "__FOCUS_FUND__": html.escape(str(focus.scheme_name)),
-    "__PLAN__": html.escape(plan),
-    "__AS_OF__": html.escape(latest_date),
-    "__PERIOD__": str(period_years),
-    "__PEER_COUNT__": str(len(metrics)),
+    "__CATEGORY__": html.escape(category), "__FOCUS_FUND__": html.escape(str(focus.scheme_name)),
+    "__PLAN__": html.escape(plan), "__AS_OF__": html.escape(latest_date),
+    "__DATE_RANGE__": html.escape(f"{pd.Timestamp(start_date):%d %b %Y} to {pd.Timestamp(as_of):%d %b %Y}"),
+    "__FREQUENCY__": html.escape(frequency), "__RISK_FREE__": html.escape(f"{annual_rf_pct:.2f}% p.a."),
+    "__PERIOD__": "", "__PEER_COUNT__": str(len(metrics)),
     "__BENCHMARK__": html.escape(benchmark_id or "No benchmark selected"),
-    "__BENCHMARK_NOTE__": benchmark_note,
-    "__METRIC_CARDS__": top_cards,
-    "__CHART_SECTIONS__": charts_html,
-    "__METRICS_TABLE__": table_html,
+    "__BENCHMARK_NOTE__": benchmark_note, "__METRIC_CARDS__": top_cards,
+    "__CHART_SECTIONS__": charts_html, "__METRICS_TABLE__": table_html,
 }
 for placeholder, value in report_values.items():
     report = report.replace(placeholder, value)
 st.download_button(
-    "Download interactive HTML report",
+    f"Download {frequency.lower()} interactive HTML report",
     report.encode("utf-8"),
-    file_name="fund-peer-analytics.html",
+    file_name=f"{re.sub(r'[^a-z0-9]+', '-', category.lower()).strip('-')}-{plan.lower()}-{frequency.lower()}-peer-report.html",
     mime="text/html",
 )
