@@ -58,12 +58,13 @@ def build_peer_master(nav: pd.DataFrame) -> pd.DataFrame:
         metadata: dict[str, str] = {}
         for column in METADATA:
             values = rows[column].dropna().astype(str).str.strip().unique()
-            if len(values) != 1:
+            if len(values) > 1 or (len(values) == 0 and column != "scheme_code"):
                 raise ValueError(
                     f"Expected one {column} value for scheme {scheme_id} ({plan_type}); "
                     f"found {len(values)}."
                 )
-            metadata[column] = values[0]
+            # The daily Direct peer matrix has no scheme-code field; ISIN remains its stable key.
+            metadata[column] = values[0] if len(values) else ""
         source_category = metadata["category"]
         category = canonicalize_category(source_category)
         sources = sorted(rows["source_file"].dropna().astype(str).str.strip().unique())
