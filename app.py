@@ -12,6 +12,7 @@ import streamlit as st
 
 from financial_analytics.fund_metrics import FREQUENCIES, calculate_fund_peer_metrics, peer_growth_paths
 from financial_analytics.fund_priority import prioritize_shriram_schemes
+from financial_analytics.presentation import format_metric_value
 from financial_analytics.peer_performance import load_peer_data
 
 st.set_page_config(page_title="Financial Analytics | Fund Research", page_icon="📈", layout="wide")
@@ -29,7 +30,7 @@ st.markdown(
       .hero p {color:#607582; margin:0; font-size:.98rem;}
       div[data-testid="stMetric"] {background:#fff; border:1px solid #dce6e9;
         border-radius:13px; padding:14px 15px; box-shadow:0 5px 18px #1839450a;}
-      div[data-testid="stMetric"] label {color:#607582;}
+      div[data-testid="stMetric"] * {color:#111827 !important;}
       h2 {letter-spacing:-.02em;}
     </style>
     <section class="hero">
@@ -216,12 +217,12 @@ for offset in range(0, len(metric_specs), 4):
     cards = st.columns(4)
     for card, (label, key, fmt, description) in zip(cards, metric_specs[offset : offset + 4], strict=False):
         raw = focus.get(key, np.nan)
-        val = "N/A" if pd.isna(raw) else format(raw, fmt)
+        val = format_metric_value(raw, fmt)
         card.metric(label, val, help=description, border=True)
         if key in metrics:
             average = metrics[key].mean()
             if pd.notna(average):
-                card.caption(f"Peer average · {format(average, fmt)}")
+                card.caption(f"Peer average · {format_metric_value(average, fmt)}")
         rank_key = rank_fields.get(key)
         if rank_key and pd.notna(focus.get(rank_key, np.nan)):
             card.caption(f"Rank {int(focus[rank_key])} / {int(metrics[key].notna().sum())}")
@@ -608,7 +609,7 @@ table_html = report_table.to_html(index=False, escape=False, border=0, na_rep="N
 
 def metric_display(key: str, format_spec: str) -> str:
     value = focus.get(key, np.nan)
-    return "N/A" if pd.isna(value) else format(value, format_spec)
+    return format_metric_value(value, format_spec)
 
 card_reasons = {
     "Information Ratio": "Needs a selected benchmark and overlapping observations.",
