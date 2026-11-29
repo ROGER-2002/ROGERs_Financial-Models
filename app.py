@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from financial_analytics.fund_metrics import FREQUENCIES, calculate_fund_peer_metrics, peer_growth_paths
+from financial_analytics.fund_priority import prioritize_shriram_schemes
 from financial_analytics.peer_performance import load_peer_data
 
 st.set_page_config(page_title="Financial Analytics | Fund Research", page_icon="📈", layout="wide")
@@ -133,6 +134,10 @@ if metrics.empty:
     st.warning("There is not enough NAV history in this peer group for the selected period.")
     st.stop()
 
+# Surface every Shriram scheme first. Metrics and ranks remain scoped to the
+# selected category and plan inside calculate_fund_peer_metrics.
+metrics = prioritize_shriram_schemes(metrics)
+
 labels = {
     f"{r.scheme_name} · {r.scheme_isin}": r.scheme_id for r in metrics.itertuples(index=False)
 }
@@ -147,6 +152,7 @@ peer_label = st.sidebar.selectbox("Highlight a peer", peer_labels)
 peer_id = next((scheme_id for label, scheme_id in peer_options if label == peer_label), None)
 
 st.subheader(str(focus.scheme_name))
+st.caption("Shriram schemes are surfaced as priority funds; all other schemes remain peers in the same category and plan.")
 st.caption(
     f"{category} · {plan} · {pd.Timestamp(start_date):%d %b %Y} to {latest_date} · "
     f"{frequency.lower()} observations · {len(metrics)} schemes in peer group"
@@ -163,11 +169,6 @@ if not metrics.cadence_available.any():
     )
 elif not bool(focus.cadence_available):
     st.warning("This focus fund does not have enough observations at the selected frequency; its frequency-dependent measures are shown as N/A.")
-if benchmark_id:
-    st.info(
-        f"Benchmark selected: {benchmark_id} ({focus.benchmark_type}). Selection is manual because the Master has no official fund-to-benchmark mapping. "
-        "PRI excludes dividends; prefer a suitable TRI when available."
-    )
 st.caption(f"Risk-free assumption: {annual_rf_pct:.2f}% p.a. · Reported metrics use {frequency.lower()} observations.")
 if benchmark_id:
     series_type = str(focus.benchmark_type)
@@ -256,8 +257,13 @@ def peer_bar(metric: str, title: str, *, percent: bool = False, ascending: bool 
     chart_data.loc[duplicate_labels, "chart_label"] = chart_data.loc[duplicate_labels].apply(
         lambda row: f"{row.chart_label} · {str(row.scheme_isin)[-4:]}", axis=1
     )
-    chart_data["Fund"] = np.where(
-        chart_data.scheme_id.eq(selected_id), "Selected fund", "Peer funds"
+    is_shriram = chart_data.scheme_name.astype(str).str.contains(
+        r"\bShriram\b", case=False, regex=True
+    )
+    chart_data["Fund"] = np.select(
+        [chart_data.scheme_id.eq(selected_id), is_shriram],
+        ["Focus fund", "Shriram priority"],
+        default="Peer funds",
     )
     chart_data = chart_data.dropna(subset=[metric]).sort_values(metric, ascending=ascending)
     fig = px.bar(
@@ -272,7 +278,7 @@ def peer_bar(metric: str, title: str, *, percent: bool = False, ascending: bool 
             metric: ":.2%" if percent else ":.2f",
             "chart_label": False,
         },
-        color_discrete_map={"Selected fund": "#247956", "Peer funds": "#a1b9c5"},
+        color_discrete_map={"Focus fund": "#087f70", "Shriram priority": "#d38a3d", "Peer funds": "#a1b9c5"},
         title=title,
         labels={metric: "Return" if metric == "period_return" else title, "chart_label": "Fund"},
     )
@@ -325,16 +331,20 @@ for pair in metric_pairs:
 
 with st.container(border=True):
     st.subheader("Risk and return map")
+    risk_data = metrics.dropna(subset=["annualized_volatility", "annualized_return"]).copy()
+    risk_data["Coverage group"] = np.select(
+        [risk_data.scheme_id.eq(selected_id), risk_data.scheme_name.astype(str).str.contains(r"\bShriram\b", case=False, regex=True)],
+        ["Focus fund", "Shriram priority"], default="Peer funds",
+    )
     risk_scatter = px.scatter(
-        metrics.dropna(subset=["annualized_volatility", "annualized_return"]),
+        risk_data,
         x="annualized_volatility",
         y="annualized_return",
-        color=metrics.loc[metrics.annualized_volatility.notna() & metrics.annualized_return.notna(), "scheme_id"]
-            .eq(selected_id).map({True: "Selected fund", False: "Peer funds"}),
+        color="Coverage group",
         size="observations",
-        hover_name=metrics.loc[metrics.annualized_volatility.notna() & metrics.annualized_return.notna(), "scheme_name"],
+        hover_name="scheme_name",
         hover_data=["sharpe_ratio", "sortino_ratio", "max_drawdown"],
-        color_discrete_map={"Selected fund": "#087f70", "Peer funds": "#aab7c4"},
+        color_discrete_map={"Focus fund": "#087f70", "Shriram priority": "#d38a3d", "Peer funds": "#aab7c4"},
         title="Annualized return versus annualized volatility",
     )
     risk_scatter.update_layout(height=480, xaxis_tickformat=".0%", yaxis_tickformat=".0%", legend_title_text="")
@@ -354,12 +364,18 @@ if not growth_paths.empty:
         for scheme_id, path_rows in growth_paths.groupby("scheme_id", sort=False):
             if scheme_id == selected_id or scheme_id == peer_id:
                 continue
+            scheme_name = str(path_rows.scheme_name.iloc[0])
+            is_shriram = bool(re.search(r"\bShriram\b", scheme_name, flags=re.I))
+            trace_name = "Shriram priority" if is_shriram else "Peer funds"
             growth_fig.add_trace(go.Scatter(
                 x=path_rows.date, y=path_rows.growth_index, mode="lines",
-                name="Peer funds", legendgroup="peers", showlegend=not any(
-                    trace.name == "Peer funds" for trace in growth_fig.data
-                ), line={"color": "rgba(149,169,183,0.30)", "width": 1},
-                hovertemplate="%{x|%d %b %Y}<br>Peer growth: %{y:.2f}<extra></extra>",
+                name=trace_name, legendgroup=trace_name,
+                showlegend=not any(trace.name == trace_name for trace in growth_fig.data),
+                line={
+                    "color": "rgba(211,138,61,0.78)" if is_shriram else "rgba(149,169,183,0.30)",
+                    "width": 1.8 if is_shriram else 1,
+                },
+                hovertemplate=f"%{{x|%d %b %Y}}<br>{trace_name}: %{{y:.2f}}<extra></extra>",
             ))
         average_path = growth_paths.groupby("date", as_index=False).growth_index.mean()
         growth_fig.add_trace(go.Scatter(
@@ -481,7 +497,7 @@ st.caption("Heatmap cells show the raw selected-period metric values; blank cell
 st.subheader("Peer metrics table")
 st.caption(f"Scheme-level results for the selected {frequency.lower()} window. N/A means required source inputs or observation coverage are unavailable.")
 display_cols = [
-    "scheme_name", "period_return", "annualized_return", "return_rank",
+    "scheme_name", "priority_group", "period_return", "annualized_return", "return_rank",
     "return_since_inception", "return_since_rank", "sharpe_ratio", "sharpe_rank",
     "sortino_ratio", "information_ratio", "ir_rank", "tracking_error",
     "annualized_volatility", "alpha", "beta", "max_drawdown",
@@ -489,7 +505,7 @@ display_cols = [
     "forward_ratio", "observations",
 ]
 display_labels = {
-    "scheme_name": "Fund", "period_return": "Return Since",
+    "scheme_name": "Fund", "priority_group": "Coverage group", "period_return": "Return Since",
     "annualized_return": "CAGR", "return_rank": "Return Rank",
     "return_since_inception": "Since Inception Return",
     "return_since_rank": "Since Inception Rank", "sharpe_ratio": "Sharpe Ratio",
@@ -501,7 +517,12 @@ display_labels = {
     "portfolio_turnover_rate": "Portfolio Turnover Rate",
     "forward_ratio": "Forward Ratio", "observations": "Period observations",
 }
-display_table = metrics[display_cols].rename(columns=display_labels)
+table_source = metrics.copy()
+table_source["priority_group"] = np.where(
+    table_source.scheme_name.astype(str).str.contains(r"\bShriram\b", case=False, regex=True),
+    "Shriram priority", "Peer",
+)
+display_table = table_source[display_cols].rename(columns=display_labels)
 st.dataframe(
     display_table.style.format({
         "Return Since": "{:.2%}", "CAGR": "{:.2%}",
@@ -559,7 +580,7 @@ formula_by_metric = {
     "forward_ratio": "Not calculated: a definition and forward estimates are required.",
 }
 report_metric_labels = {
-    "scheme_name": "Fund", "period_return": "Return Since", "annualized_return": "CAGR",
+    "scheme_name": "Fund", "priority_group": "Coverage group", "period_return": "Return Since", "annualized_return": "CAGR",
     "return_rank": "Return Rank", "return_since_inception": "Since Inception Return",
     "return_since_rank": "Since Inception Rank", "sharpe_ratio": "Sharpe Ratio",
     "sharpe_rank": "Sharpe Rank", "sortino_ratio": "Sortino Ratio",
@@ -570,7 +591,7 @@ report_metric_labels = {
     "portfolio_turnover_rate": "Portfolio Turnover Rate", "forward_ratio": "Forward Ratio",
     "observations": "Period observations",
 }
-report_table = metrics[display_cols].rename(columns=report_metric_labels).copy()
+report_table = table_source[display_cols].rename(columns=report_metric_labels).copy()
 report_table["Fund"] = report_table["Fund"].map(html.escape)
 percent_columns = [
     "Return Since", "CAGR", "Since Inception Return", "Tracking Error",
@@ -665,10 +686,16 @@ if not growth_paths.empty:
     for scheme_id, path_rows in growth_paths.groupby("scheme_id", sort=False):
         if scheme_id in {selected_id, peer_id}:
             continue
+        scheme_name = str(path_rows.scheme_name.iloc[0])
+        is_shriram = bool(re.search(r"\bShriram\b", scheme_name, flags=re.I))
+        trace_name = "Shriram priority" if is_shriram else "Peer funds"
         report_growth.add_trace(go.Scatter(
-            x=path_rows.date, y=path_rows.growth_index, mode="lines", name="Peer funds",
-            legendgroup="peers", showlegend=not any(trace.name == "Peer funds" for trace in report_growth.data),
-            line={"color": "rgba(149,169,183,0.30)", "width": 1},
+            x=path_rows.date, y=path_rows.growth_index, mode="lines", name=trace_name,
+            legendgroup=trace_name, showlegend=not any(trace.name == trace_name for trace in report_growth.data),
+            line={
+                "color": "rgba(211,138,61,0.78)" if is_shriram else "rgba(149,169,183,0.30)",
+                "width": 1.8 if is_shriram else 1,
+            },
         ))
     avg_growth = growth_paths.groupby("date", as_index=False).growth_index.mean()
     report_growth.add_trace(go.Scatter(x=avg_growth.date, y=avg_growth.growth_index, mode="lines", name="Category average", line={"color": "#3987b7", "width": 2.5}))
