@@ -10,10 +10,15 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from financial_analytics.benchmark_mapping import (
+    load_benchmark_references,
+    reference_for_category,
+    reference_series_available,
+)
 from financial_analytics.fund_metrics import FREQUENCIES, calculate_fund_peer_metrics, peer_growth_paths
 from financial_analytics.fund_priority import prioritize_shriram_schemes
-from financial_analytics.presentation import format_metric_value
 from financial_analytics.peer_performance import load_peer_data
+from financial_analytics.presentation import format_metric_value
 
 st.set_page_config(page_title="Financial Analytics | Fund Research", page_icon="📈", layout="wide")
 st.markdown(
@@ -46,16 +51,22 @@ st.caption("Research view · results depend on NAV coverage, selected period, an
 NAV_PATH = Path("OUTPUT/prepared/fund_nav_history.csv")
 MASTER_PATH = Path("MASTER/FUND_PEER_MASTER.csv")
 BENCHMARK_PATH = Path("OUTPUT/prepared/benchmark_history.csv")
+BENCHMARK_REFERENCE_PATH = Path("configs/shriram_benchmark_reference.csv")
 
 
 @st.cache_data(show_spinner="Loading local fund and benchmark data…")
-def load_inputs(nav_path: str, master_path: str, benchmark_path: str):
+def load_inputs(nav_path: str, master_path: str, benchmark_path: str, reference_path: str):
     funds = load_peer_data(Path(nav_path), Path(master_path))
     benchmarks = pd.read_csv(benchmark_path, parse_dates=["date"])
-    return funds, benchmarks
+    references = load_benchmark_references(Path(reference_path))
+    return funds, benchmarks, references
 
 
-missing = [str(p) for p in (NAV_PATH, MASTER_PATH, BENCHMARK_PATH) if not p.exists()]
+missing = [
+    str(p)
+    for p in (NAV_PATH, MASTER_PATH, BENCHMARK_PATH, BENCHMARK_REFERENCE_PATH)
+    if not p.exists()
+]
 if missing:
     st.error("Required prepared files are missing: " + ", ".join(missing))
     st.code(
@@ -65,7 +76,9 @@ if missing:
     st.stop()
 
 try:
-    data, benchmark_history = load_inputs(str(NAV_PATH), str(MASTER_PATH), str(BENCHMARK_PATH))
+    data, benchmark_history, benchmark_references = load_inputs(
+        str(NAV_PATH), str(MASTER_PATH), str(BENCHMARK_PATH), str(BENCHMARK_REFERENCE_PATH)
+    )
 except (OSError, ValueError, KeyError) as exc:
     st.error(f"Could not load local analytics data: {exc}")
     st.stop()
@@ -74,6 +87,7 @@ categories = sorted(data.category.dropna().unique().tolist())
 with st.sidebar:
     st.header("Analysis settings")
     category = st.selectbox("Fund category", categories)
+    category_reference = reference_for_category(benchmark_references, category)
     plan_options = sorted(data.loc[data.category.eq(category), "plan_type"].dropna().unique())
     plan = st.selectbox("Plan type", plan_options)
     subset = data.loc[data.category.eq(category) & data.plan_type.eq(plan)]
@@ -110,6 +124,26 @@ with st.sidebar:
         ].dropna().unique()
     )
     chosen_benchmark = st.selectbox("Benchmark (optional)", ["None"] + benchmark_ids)
+    if category_reference is not None:
+        reference_available = reference_series_available(category_reference, benchmark_history)
+        reference_status = (
+            "matching prepared series is available"
+            if reference_available
+            else "matching prepared series is not available yet"
+        )
+        st.caption(
+            f"Latest reviewed Shriram reference: {category_reference['benchmark_id']} "
+            f"({category_reference['series_type']}; confirmed {category_reference['confirmed_as_of']}). "
+            f"{reference_status}. Historical effective date is unverified, so it is not auto-selected."
+        )
+        st.link_button(
+            "Open official benchmark source",
+            str(category_reference["source_url"]),
+            icon=":material/open_in_new:",
+            width="stretch",
+        )
+    else:
+        st.caption("No verified Shriram benchmark reference is recorded for this category.")
     annual_rf_pct = st.number_input(
         "Annual risk-free rate (%)", min_value=0.0, max_value=30.0, value=7.2, step=0.25
     )
@@ -171,12 +205,34 @@ if not metrics.cadence_available.any():
 elif not bool(focus.cadence_available):
     st.warning("This focus fund does not have enough observations at the selected frequency; its frequency-dependent measures are shown as N/A.")
 st.caption(f"Risk-free assumption: {annual_rf_pct:.2f}% p.a. · Reported metrics use {frequency.lower()} observations.")
-if benchmark_id:
-    series_type = str(focus.benchmark_type)
+reference_available = reference_series_available(category_reference, benchmark_history)
+reference_fund_is_shriram = bool(re.search(r"\bShriram\b", str(focus.scheme_name), flags=re.I))
+reference_scope = (
+        "benchmark disclosed for the selected Shriram scheme/category in the latest reviewed source"
+    if reference_fund_is_shriram
+        else "latest reviewed Shriram category reference; verify the selected peer's own scheme disclosure"
+)
+if category_reference is not None:
+    if benchmark_id == category_reference["benchmark_id"]:
+        selected_note = f"Selected benchmark matches the latest reviewed reference: {benchmark_id}. "
+    elif benchmark_id:
+        selected_note = (
+            f"Selected benchmark is a manual override: {benchmark_id} ({focus.benchmark_type}). "
+        )
+    else:
+        selected_note = "No benchmark selected. "
     st.info(
-        f"Benchmark selected: {benchmark_id} ({series_type}). Benchmark selection is manual "
-        "because the supplied master does not map each fund to an official benchmark. "
-        "PRI excludes dividend reinvestment; use TRI when available and appropriate."
+        f"{selected_note}{category_reference['benchmark_id']} is the {reference_scope}, "
+        f"confirmed {category_reference['confirmed_as_of']}. "
+        + ("Its matching prepared series is available. " if reference_available else
+           "Its matching prepared series is not yet available. ")
+        + "The historical effective date has not been verified; benchmark-relative metrics "
+        "remain manual and should be reviewed before interpreting the selected period."
+    )
+elif benchmark_id:
+    st.info(
+        f"Selected benchmark: {benchmark_id} ({focus.benchmark_type}). Confirm that it "
+        "matches the selected scheme's disclosed benchmark and return convention."
     )
 else:
     st.info(
@@ -754,6 +810,18 @@ if benchmark_id:
     )
 else:
     benchmark_note = "Benchmark-relative measures are unavailable until a benchmark is selected."
+if category_reference is not None:
+    benchmark_note += (
+        f" Latest reviewed Shriram category reference: {html.escape(category_reference['benchmark_id'])} "
+        f"({html.escape(category_reference['series_type'])}, confirmed "
+        f"{html.escape(category_reference['confirmed_as_of'])}); historical effective date "
+        "is unverified. Treat as a reference until scheme history is checked."
+    )
+    benchmark_note += (
+        " Source: <a href='"
+        + html.escape(str(category_reference["source_url"]), quote=True)
+        + "' target='_blank' rel='noopener noreferrer'>official Shriram factsheet</a>."
+    )
 top_cards = "".join(metric_card_html)
 charts_html = "".join(report_charts)
 report = Path("templates/fund_peer_report.html").read_text(encoding="utf-8")
@@ -776,3 +844,4 @@ st.download_button(
     file_name=f"{re.sub(r'[^a-z0-9]+', '-', category.lower()).strip('-')}-{plan.lower()}-{frequency.lower()}-peer-report.html",
     mime="text/html",
 )
+
