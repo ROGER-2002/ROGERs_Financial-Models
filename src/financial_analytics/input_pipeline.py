@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 from datetime import date, datetime
 from logging.handlers import RotatingFileHandler
 from numbers import Real
@@ -32,6 +33,41 @@ INDEX_BENCHMARK_IDS = {
     "MIDCAP 150": "NIFTY MIDCAP 150",
     "NIFTY 500": "NIFTY 500",
     "SMALLCAP 100": "NIFTY SMALLCAP 100",
+}
+
+PRIORITY_CATEGORY_ALIASES = {
+    "aggressive hybrid": "Aggressive Hybrid Fund",
+    "flexi cap": "Flexi Cap Fund",
+    "overnight": "Overnight Fund",
+    "liquid_fund": "Liquid",
+}
+
+PRIORITY_BENCHMARKS = {
+    "nifty liquid index a-i": ("NIFTY Liquid Index A-I", "TRI"),
+    "nifty 1d rate index": ("NIFTY 1D Rate Index", "TRI"),
+    "crisil liquid overnight index": ("CRISIL Liquid Overnight Index", "TRI"),
+    "nifty money market index a-i": ("NIFTY Money Market Index A-I TRI", "TRI"),
+    "crisil 1 yr t-bill index": ("Crisil 1 Yr T-Bill Index", "TRI"),
+    "nifty 500 tri": ("NIFTY 500 TRI", "TRI"),
+    "nifty 50 tri": ("NIFTY 50 TRI", "TRI"),
+    "crisil hybrid 35+65 - aggressive index": (
+        "CRISIL Hybrid 35+65-Aggressive Index",
+        "TRI",
+    ),
+    "crisil hybrid 50+50 - moderate index": (
+        "CRISIL Hybrid 50+50 Moderate Index",
+        "TRI",
+    ),
+    "nifty50 tri (70%) + nifty sd debt (20%) + gold (8%) + silver (2%)": (
+        "SHRIRAM MAA COMPOSITE 70-20-8-2",
+        "TRI",
+    ),
+}
+
+PRIORITY_BENCHMARK_COMPONENTS = {
+    "nifty short duration debt index": "NIFTY Short Duration Debt Index",
+    "gold": "Gold",
+    "silver": "Silver",
 }
 
 
@@ -200,6 +236,179 @@ def canonicalize_index_frame(
     return _mark_issues(data, rules)
 
 
+def _priority_category(value: Any, scheme_name: str) -> str:
+    """Normalize labels in the combined scheme workbook to the peer master."""
+    label = _identifier(value) or ""
+    if not label and "money market" in scheme_name.casefold():
+        label = "Money Market"
+    if label.casefold() == "other_etfs fund":
+        return "Other ETFs Fund"
+    return PRIORITY_CATEGORY_ALIASES.get(label.casefold(), label)
+
+
+def _snapshot_plan_lookup(path: Path) -> dict[str, dict[str, str]]:
+    """Use the same workbook's one-day snapshot to identify plan and scheme code."""
+    try:
+        snapshot = pd.read_excel(path, sheet_name="One_day_NAV", engine="openpyxl")
+    except (ValueError, OSError):
+        return {}
+    isin_column = "ISIN Div Payout/ISIN Growth"
+    required = {isin_column, "Plan", "Scheme Code"}
+    if not required.issubset(snapshot.columns):
+        return {}
+    snapshot = snapshot.loc[:, list(required)].copy()
+    snapshot[isin_column] = snapshot[isin_column].map(_identifier)
+    snapshot["Plan"] = snapshot["Plan"].astype("string").str.strip()
+    snapshot = snapshot.dropna(subset=[isin_column, "Plan"])
+    lookup: dict[str, dict[str, str]] = {}
+    for isin, rows in snapshot.groupby(isin_column, sort=False):
+        plans = rows["Plan"].dropna().unique()
+        if len(plans) != 1:
+            continue
+        plan = str(plans[0]).casefold()
+        if "direct" in plan:
+            plan_type = "Direct"
+        elif "regular" in plan:
+            plan_type = "Regular"
+        else:
+            continue
+        codes = rows["Scheme Code"].dropna().map(_identifier)
+        lookup[str(isin)] = {
+            "plan_type": plan_type,
+            "scheme_code": codes.iloc[0] if not codes.empty else "",
+        }
+    return lookup
+
+
+def _priority_scheme_name(label: str, plan_type: str) -> str:
+    """Build stable display names consistent with the local peer master."""
+    base = re.sub(r"\s*\([GD]\)\s*$", "", label, flags=re.IGNORECASE).strip()
+    base = re.sub(r"\s*[-–]?\s*(?:direct|regular)(?:\s+plan)?\s*$", "", base, flags=re.IGNORECASE)
+    if plan_type == "Direct":
+        return f"{base}(G)-Direct Plan"
+    return f"{base}-Reg(G)"
+
+
+def read_nav_benchmark_workbook(
+    path: Path,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Timestamp]:
+    """Read the wide priority NAV/index sheet without changing its source workbook."""
+    raw = pd.read_excel(path, sheet_name="NAV", header=None, engine="openpyxl")
+    if raw.shape[0] < 4 or str(raw.iat[0, 0]).strip().casefold() != "date":
+        raise ValueError("NAV sheet does not have the expected three metadata rows and date column.")
+
+    metadata_rows = {
+        str(raw.iat[row, 0]).strip().casefold(): row
+        for row in range(min(4, len(raw)))
+        if pd.notna(raw.iat[row, 0])
+        and str(raw.iat[row, 0]).strip().casefold() in {"date", "isin", "type"}
+    }
+    if not {"date", "isin", "type"}.issubset(metadata_rows):
+        raise ValueError("NAV sheet must identify its date, ISIN, and type rows.")
+    names = raw.iloc[metadata_rows["date"]].tolist()
+    identifiers = raw.iloc[metadata_rows["isin"]].tolist()
+    categories = raw.iloc[metadata_rows["type"]].tolist()
+    data_start = max(metadata_rows.values()) + 1
+    records = raw.iloc[data_start:].copy()
+    dates = records.iloc[:, 0].map(parse_excel_date)
+    snapshot = _snapshot_plan_lookup(path)
+    nav_parts: list[pd.DataFrame] = []
+    benchmark_parts: list[pd.DataFrame] = []
+
+    for column in range(1, raw.shape[1]):
+        label = _identifier(names[column])
+        identifier = _identifier(identifiers[column])
+        if not label or not identifier:
+            continue
+        values = pd.to_numeric(records.iloc[:, column], errors="coerce")
+        available = dates.notna() & values.notna() & values.gt(0)
+        if not available.any():
+            continue
+
+        if re.fullmatch(r"INF[A-Z0-9]+", identifier.upper()):
+            metadata = snapshot.get(identifier, {})
+            suffix = re.search(r"\(([GD])\)\s*$", label, flags=re.IGNORECASE)
+            plan_type = metadata.get("plan_type")
+            if plan_type is None and suffix:
+                # This source labels its two plans with (D) for Direct and (G) for Regular.
+                plan_type = "Direct" if suffix.group(1).upper() == "D" else "Regular"
+            if plan_type is None:
+                raise ValueError(f"Could not determine Direct/Regular plan for scheme ID {identifier}.")
+            category = _priority_category(categories[column], label)
+            nav_frame = pd.DataFrame(
+                {
+                    "Scheme Code": metadata.get("scheme_code", ""),
+                    "Scheme Name": _priority_scheme_name(label, plan_type),
+                    "SD_Scheme ISIN": identifier,
+                    "SD_Category": category,
+                    "NAV_NAV Date": dates.loc[available],
+                    "NAV_Adjusted NAV": values.loc[available],
+                }
+            )
+            canonical = canonicalize_nav_frame(
+                nav_frame,
+                plan_type=plan_type,
+                source_file=path.name,
+                source_sheet="NAV",
+            )
+            canonical["source_row"] = records.index[available].to_numpy() + 1
+            nav_parts.append(canonical)
+            continue
+
+        label_key = label.casefold().strip()
+        has_benchmark_prefix = label_key.startswith(("benchmark:", "additional benchmark:"))
+        clean_label = re.sub(
+            r"^(?:additional\s+)?benchmark:\s*", "", label, flags=re.IGNORECASE
+        ).strip()
+        benchmark_key = re.sub(r"\s+", " ", clean_label.casefold())
+        spec = PRIORITY_BENCHMARKS.get(benchmark_key)
+        component_id = PRIORITY_BENCHMARK_COMPONENTS.get(benchmark_key)
+        if spec is None and not (clean_label.casefold() == "nifty 50 tri" and not has_benchmark_prefix):
+            if component_id is None:
+                continue
+        benchmark_id, series_type = (
+            spec
+            or ((component_id, "COMPONENT") if component_id else ("NIFTY 50 TRI", "TRI"))
+        )
+        benchmark_frame = pd.DataFrame(
+            {
+                "date": dates.loc[available],
+                "close": values.loc[available],
+            }
+        )
+        canonical_benchmark = canonicalize_index_frame(
+            benchmark_frame,
+            benchmark_id=benchmark_id,
+            date_column="date",
+            value_column="close",
+            series_type=series_type,
+            source_file=path.name,
+            source_sheet="NAV",
+        )
+        canonical_benchmark["source_row"] = records.index[available].to_numpy() + 1
+        benchmark_parts.append(canonical_benchmark)
+
+    if not nav_parts:
+        raise ValueError("NAV sheet contains no identified scheme NAV series.")
+    if not benchmark_parts:
+        raise ValueError("NAV sheet contains no supported benchmark series.")
+    nav = pd.concat(nav_parts, ignore_index=True)
+    benchmarks = pd.concat(benchmark_parts, ignore_index=True)
+    as_of = pd.Timestamp(nav["nav_date"].max())
+    return nav, benchmarks, as_of
+
+
+def _without_preferred_keys(
+    existing: pd.DataFrame, preferred: pd.DataFrame, keys: list[str]
+) -> pd.DataFrame:
+    """Drop older-source rows where a preferred source has the same business key."""
+    if existing.empty or preferred.empty:
+        return existing
+    preferred_keys = preferred[keys].drop_duplicates().assign(__preferred=True)
+    merged = existing.merge(preferred_keys, on=keys, how="left")
+    return merged.loc[merged["__preferred"].isna()].drop(columns="__preferred")
+
+
 def _date_span(frame: pd.DataFrame, column: str) -> str:
     values = frame[column].dropna()
     if values.empty:
@@ -224,14 +433,23 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
 
     nav_tables: list[pd.DataFrame] = []
     benchmark_tables: list[pd.DataFrame] = []
+    priority_nav_tables: list[pd.DataFrame] = []
+    priority_benchmark_tables: list[pd.DataFrame] = []
     source_notes: list[str] = []
     nav_dirs = [
         input_dir / "FUNDS",
         input_dir / "FINAL DATA",
         input_dir / "CONSERVATIVE & ALL DEBT FUNDS NAV",
     ]
+    priority_folder = input_dir / "FUNDS" / "NAV & BENCHMARK"
     nav_files = sorted(
-        {path for folder in nav_dirs if folder.exists() for path in folder.rglob("*.xlsx")}
+        {
+            path
+            for folder in nav_dirs
+            if folder.exists()
+            for path in folder.rglob("*.xlsx")
+            if priority_folder not in path.parents
+        }
     )
     for path in nav_files:
         logger.info("Reading NAV workbook: %s", path)
@@ -286,6 +504,36 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
                     f"- Skipped {path.name} / {sheet_name}: {type(exc).__name__}: {exc}."
                 )
         workbook.close()
+
+    if priority_folder.exists():
+        candidates: list[tuple[pd.Timestamp, int, pd.DataFrame, pd.DataFrame, Path]] = []
+        for path in sorted(priority_folder.glob("*.xlsx")):
+            try:
+                priority_nav, priority_benchmarks, as_of = read_nav_benchmark_workbook(path)
+                candidates.append(
+                    (as_of, path.stat().st_mtime_ns, priority_nav, priority_benchmarks, path)
+                )
+            except Exception as exc:
+                logger.exception("Could not read priority NAV/benchmark workbook %s", path)
+                source_notes.append(
+                    f"- Skipped a NAV & benchmark workbook: {type(exc).__name__}: {exc}."
+                )
+        if candidates:
+            as_of, _, priority_nav, priority_benchmarks, path = max(
+                candidates, key=lambda item: (item[0], item[1])
+            )
+            priority_nav_tables.append(priority_nav)
+            priority_benchmark_tables.append(priority_benchmarks)
+            logger.info(
+                "Selected latest NAV/benchmark source as of %s: %s",
+                as_of.date(),
+                path.name,
+            )
+            source_notes.append(
+                "- Selected the NAV & benchmark workbook with the latest valid NAV date "
+                f"({as_of:%Y-%m-%d}); its Shriram NAV and supported benchmark rows take "
+                "precedence for matching schemes and dates."
+            )
 
     index_path = next(
         (
@@ -391,6 +639,18 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
 
     nav = pd.concat(nav_tables, ignore_index=True)
     benchmark = pd.concat(benchmark_tables, ignore_index=True)
+    if priority_nav_tables:
+        priority_nav = pd.concat(priority_nav_tables, ignore_index=True)
+        preferred_scheme_keys = ["scheme_id", "plan_type"]
+        scheme_keys = priority_nav[preferred_scheme_keys].drop_duplicates()
+        nav = nav.merge(scheme_keys.assign(__priority_scheme=True), on=preferred_scheme_keys, how="left")
+        nav = nav.loc[nav["__priority_scheme"].isna()].drop(columns="__priority_scheme")
+        nav = pd.concat([nav, priority_nav], ignore_index=True)
+    if priority_benchmark_tables:
+        priority_benchmarks = pd.concat(priority_benchmark_tables, ignore_index=True)
+        benchmark_keys = ["benchmark_id", "date"]
+        benchmark = _without_preferred_keys(benchmark, priority_benchmarks, benchmark_keys)
+        benchmark = pd.concat([benchmark, priority_benchmarks], ignore_index=True)
     # Prefer daily Direct matrix rows where they overlap monthly workbook observations.
     keys = ["scheme_id", "plan_type", "nav_date"]
     nav["__daily_matrix"] = nav["source_file"].astype(str).str.contains(
@@ -455,8 +715,9 @@ def build_local_outputs(input_dir: Path, output_dir: Path) -> dict[str, Path]:
             "Parquet with per-symbol coverage; #N/A cells remain missing.",
             "- The two monthly portfolio-holdings workbooks need a separate holdings key "
             "and unit review.",
-            "- The merged direct-NAV matrix and 20 Nov multi-section workbook need "
-            "overlap checks before combining with the NAV output.",
+            "- The newest valid NAV & benchmark workbook takes precedence for its "
+            "Shriram scheme series and supported benchmark series; existing peer NAV "
+            "history and earlier non-overlapping benchmark observations remain available.",
             "- The four INDEX DATA series are Price Return Indices (PRIs). MIDCAP 150 is "
             "the Nifty Midcap 150 benchmark (150 constituents). The separate Nifty "
             "LargeMidcap 250 TRI series combines Nifty 100 and Nifty Midcap 150 "
@@ -510,3 +771,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
