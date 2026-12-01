@@ -33,8 +33,9 @@ The new NIFTY 50 TRI and NIFTY 500 TRI files are now included in `OUTPUT/prepare
 ## How the app should use the benchmark
 
 - The current benchmark selector applies one **common reference index** to the selected category/plan peer group. This makes peer risk-adjusted measures comparable to the same market reference.
-- Treat that as a research comparison until the Master contains each scheme's official benchmark.
-- For official scheme reporting, add a benchmark mapping keyed by stable scheme ID, with benchmark ID, series type, effective-from and effective-to dates, source document, and verification date.
+- The latest-reviewed Shriram disclosures for nine categories are listed in [`configs/shriram_benchmark_reference.csv`](../configs/shriram_benchmark_reference.csv), with the source URL and confirmation date. The app displays these references and flags whether an exact matching series is available.
+- These mappings were verified against a factsheet dated September 30, 2026. Their historical effective-from dates have not yet been confirmed, so the app does not auto-select them for historical calculations. Keep benchmark selection manual until mapping history and period coverage are checked.
+- Use a benchmark mapping keyed by stable scheme ID for official scheme reporting. Include benchmark ID, series type, effective-from and effective-to dates, source document, and verification date; keep scheme-specific mappings in the local Master.
 - Keep Direct and Regular plans separate for peer rankings. They usually share the underlying scheme benchmark, but use the same benchmark history only after confirming that they are the same scheme and mandate.
 - Never join a PRI and TRI series under one ID. Keep each benchmark variant uniquely named and labeled.
 - For long histories that predate the benchmark TRI launch, use the applicable PRI-to-TRI composite-return method described by SEBI; do not silently fill the missing period with an unrelated index.
@@ -44,3 +45,4 @@ The new NIFTY 50 TRI and NIFTY 500 TRI files are now included in `OUTPUT/prepare
 - SEBI's current circular gives NSE 100/BSE 100 as broad first-tier examples for Large Cap and says a benchmark should reflect the scheme category. [SEBI Master Circular](https://www.sebi.gov.in/sebi_data/attachdocs/mar-2026/1774024028162.pdf)
 - Recent official scheme documents use NIFTY 500 TRI for Flexi Cap and ELSS, NIFTY LargeMidcap 250 TRI for Large & Mid Cap, NIFTY Midcap 150 TRI for Mid Cap, and NIFTY 500 Multicap 50:25:25 TRI for Multi Cap. [Flexi Cap SID](https://www.sebi.gov.in/sebi_data/attachdocs/mar-2025/1742466793745.pdf), [ELSS SID](https://portal.amfiindia.com/spages/13608.pdf), [Large & Mid Cap factsheet](https://www.invescomutualfund.com/docs/default-source/factsheet/invesco-factsheet---may-2025.pdf), [Mid Cap SID](https://portal.amfiindia.com/spages/14260.pdf), [Multi Cap SID](https://portal.amfiindia.com/spages/14123.pdf)
 - Aggressive Hybrid scheme documents commonly disclose a hybrid 35+65 benchmark or NIFTY 50 Hybrid Composite Debt 65:35 TRI. The exact benchmark is scheme-specific. [Aggressive Hybrid SID example](https://portal.amfiindia.com/spages/1512.pdf)
+
