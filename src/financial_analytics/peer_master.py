@@ -58,6 +58,21 @@ def build_peer_master(nav: pd.DataFrame) -> pd.DataFrame:
         metadata: dict[str, str] = {}
         for column in METADATA:
             values = rows[column].dropna().astype(str).str.strip().unique()
+            if column == "scheme_name" and len(values) > 1:
+                preferred_names = rows.loc[
+                    rows["source_file"].astype(str).str.contains(
+                        "PEERS_DIRECT_NAV_MERGED", case=False, regex=False
+                    ),
+                    column,
+                ].dropna().astype(str).str.strip().unique()
+                if len(preferred_names) == 1:
+                    metadata[column] = preferred_names[0]
+                    continue
+            if column == "category" and len(values) > 1:
+                canonical_values = {canonicalize_category(value) for value in values}
+                if len(canonical_values) == 1:
+                    metadata[column] = next(iter(canonical_values))
+                    continue
             if len(values) > 1 or (len(values) == 0 and column != "scheme_code"):
                 raise ValueError(
                     f"Expected one {column} value for scheme {scheme_id} ({plan_type}); "
@@ -147,3 +162,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
